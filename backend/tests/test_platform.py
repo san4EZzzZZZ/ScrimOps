@@ -382,6 +382,34 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         await cap.patch(root+f"/members/{mu['id']}/role",json={"role":"member"})
         self.assertEqual((await manager.post(root+"/invitations",json={"user_id":ou["id"],"position":"JUNGLE"})).status_code,403)
 
+    async def test_coach_reports_and_notes_privacy(self):
+        a,ua=await self.client("CoachCaptain")
+        b,ub=await self.client("CoachPlayer")
+        c,uc=await self.client("CoachOther")
+        d,ud=await self.client("CoachStranger")
+        team=await self.team(a,"Coach Team")
+        for client,uid,pos in [(b,ub['id'],'MIDDLE'),(c,uc['id'],'JUNGLE')]:
+            invite=(await a.post('/api/v1/teams/'+team['id']+'/invitations',json={'user_id':uid,'position':pos})).json()
+            self.assertEqual((await client.post('/api/v1/invitations/'+invite['id']+'/answer',json={'accept':True})).status_code,200)
+        base='/api/v1/teams/'+team['id']+'/training'
+        task=(await a.post(base,json={'title':'Practice','note':'Goal','assignee_id':ub['id']})).json()
+        path=base+'/'+task['id']
+        self.assertEqual((await c.post(path+'/reports',json={'note':'not assigned'})).status_code,403)
+        self.assertEqual((await b.post(path+'/reports',json={'note':'completed practice'})).status_code,200)
+        self.assertEqual((await c.get(path+'/reports')).json(),[])
+        self.assertEqual((await a.get(path+'/reports')).json()[0]['note'],'completed practice')
+        self.assertEqual((await d.get(path+'/reports')).status_code,404)
+        self.assertEqual((await b.patch(path+'/details',json={'title':'Rename','assignee_id':ub['id']})).status_code,403)
+        self.assertEqual((await a.patch(path+'/details',json={'title':'Rename','assignee_id':ub['id']})).status_code,200)
+        note=(await a.post(base+'/notes',json={'title':'Private instruction','note':'For staff','visible_to_team':False})).json()
+        self.assertEqual((await b.get(base+'/notes')).json(),[])
+        self.assertEqual((await d.get(base+'/notes')).status_code,404)
+        self.assertEqual((await b.patch(base+'/notes/'+note['id'],json={'title':'Edited','note':'x','visible_to_team':True})).status_code,403)
+        self.assertEqual((await a.patch(base+'/notes/'+note['id'],json={'title':'Shared instruction','note':'For team','visible_to_team':True})).status_code,200)
+        self.assertEqual((await b.get(base+'/notes')).json()[0]['title'],'Shared instruction')
+        self.assertEqual((await a.delete(path)).status_code,200)
+        self.assertEqual((await a.get(path+'/reports')).status_code,404)
+
     async def test_notification_filters_count_and_mark_all_private(self):
         a,ua=await self.client("NoticeCaptain")
         b,ub=await self.client("NoticePlayer")

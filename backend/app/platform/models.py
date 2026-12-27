@@ -274,6 +274,27 @@ class TeamTrainingTask(Base):
     completed: Mapped[bool] = mapped_column(Boolean,default=False)
     created_at: Mapped[int] = mapped_column(default=now)
 
+
+class TeamTrainingReport(Base):
+    __tablename__="scrim_team_training_reports"
+    task_id: Mapped[str]=mapped_column(ForeignKey("scrim_team_training.id",ondelete="CASCADE"),primary_key=True)
+    user_id: Mapped[str]=mapped_column(ForeignKey("scrim_users.id",ondelete="CASCADE"),primary_key=True)
+    note: Mapped[str]=mapped_column(Text)
+    updated_at: Mapped[int]=mapped_column(default=now,onupdate=now)
+
+
+class TeamTrainingNote(Base):
+    __tablename__="scrim_team_training_notes"
+    id: Mapped[str]=mapped_column(String(36),primary_key=True,default=uid)
+    team_id: Mapped[str]=mapped_column(ForeignKey("scrim_teams.id"),index=True)
+    author_id: Mapped[str]=mapped_column(ForeignKey("scrim_users.id"))
+    title: Mapped[str]=mapped_column(String(100))
+    note: Mapped[str]=mapped_column(Text)
+    match_ref: Mapped[str]=mapped_column(String(100),default="")
+    visible_to_team: Mapped[bool]=mapped_column(Boolean,default=False,server_default=false())
+    created_at: Mapped[int]=mapped_column(default=now)
+    updated_at: Mapped[int]=mapped_column(default=now,onupdate=now)
+
 class ScrimResolution(Base):
     __tablename__ = "scrim_resolutions"
     scrim_id: Mapped[str] = mapped_column(ForeignKey("scrim_series.id"),primary_key=True)

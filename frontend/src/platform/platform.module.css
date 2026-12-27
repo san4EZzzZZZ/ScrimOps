@@ -218,3 +218,4 @@
 
 .orderedItems,.skillSequence { display:flex;flex-wrap:wrap;gap:12px;margin-top:12px; }.orderedItems>div { display:grid;gap:5px;flex:0 1 auto;min-width:0; }.orderedItems>div>small { color:#b4bece;font-size:12px; }.skillSequence span { display:grid;place-items:center;width:34px;height:34px;border:1px solid #405064;background:#1a2934;border-radius:7px;color:#68e8ba;font-weight:700; }
 @media(max-width:600px){ .orderedItems { gap:8px; }.orderedItems>div { flex:1 1 28%; }.orderedItems .equipmentItem { align-items:flex-start;flex-direction:column; }.skillSequence { gap:7px; } }
+.coachReports { border-top:1px solid #384050;padding-top:16px; }.coachReports h3 { font-size:17px;margin:0 0 12px; }.coachReport { padding:12px 0;border-bottom:1px solid #384050;margin-bottom:12px; }.coachReport p { white-space:pre-wrap;overflow-wrap:anywhere;line-height:21px; }.coachReport small { color:#b4bece; }
