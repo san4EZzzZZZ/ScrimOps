@@ -216,3 +216,14 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(r.json()["reschedule"])
         r=await cc.post(f"/api/v1/scrims/{overlap['id']}/reply",json={"team_id":c["id"],"expected_version":1,"action":"accept"})
         self.assertEqual(r.status_code,200,r.text)
+
+    async def test_training_goals_are_private_and_persistent(self):
+        ca,_=await self.client("PrivateA");cb,_=await self.client("PrivateB")
+        r=await ca.post("/api/v1/training",json={"kind":"goal","title":"Фарм на миде","player_ref":"Raven#RU1","minute":15})
+        self.assertEqual(r.status_code,201,r.text);id=r.json()["id"]
+        self.assertEqual((await cb.get("/api/v1/training")).json(),[])
+        self.assertEqual((await cb.patch(f"/api/v1/training/{id}",json={"completed":True})).status_code,404)
+        self.assertEqual((await ca.patch(f"/api/v1/training/{id}",json={"completed":True})).json()["completed"],True)
+        self.assertTrue((await ca.get("/api/v1/training")).json()[0]["completed"])
+        self.assertEqual((await cb.delete(f"/api/v1/training/{id}")).status_code,404)
+        self.assertEqual((await ca.delete(f"/api/v1/training/{id}")).status_code,200)

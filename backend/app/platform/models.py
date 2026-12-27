@@ -187,3 +187,17 @@ class ScrimShift(Base):
     starts_at: Mapped[int]
     duration_minutes: Mapped[int]
     created_at: Mapped[int] = mapped_column(default=now)
+
+
+class TrainingItem(Base):
+    __tablename__ = "scrim_training_items"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("scrim_users.id",ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(12), index=True)
+    title: Mapped[str] = mapped_column(String(100))
+    note: Mapped[str] = mapped_column(Text, default="")
+    player_ref: Mapped[str] = mapped_column(String(80), default="")
+    match_id: Mapped[str] = mapped_column(String(100), default="")
+    minute: Mapped[int | None] = mapped_column(nullable=True)
+    completed: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[int] = mapped_column(default=now)

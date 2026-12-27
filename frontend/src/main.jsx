@@ -62,7 +62,8 @@ function Rank({rank,title}){let total=rank ? n(rank.wins)+n(rank.losses):0;let t
 const roleNames={TOP:'Топ',JUNGLE:'Лес',MIDDLE:'Мид',BOTTOM:'Керри',UTILITY:'Поддержка'};
 const rankNames={IRON:'Железо',BRONZE:'Бронза',SILVER:'Серебро',GOLD:'Золото',PLATINUM:'Платина',EMERALD:'Изумруд',DIAMOND:'Алмаз',MASTER:'Мастер',GRANDMASTER:'Грандмастер',CHALLENGER:'Претендент'};
 const matchDate=m=>m.started_at?new Date(m.started_at).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'—';
-function NewMatchRow({g,assets}) {
+function openTraining(profile,matchId,kind){sessionStorage.setItem("scrimops-training-draft",JSON.stringify({player_ref:profile.game_name+"#"+profile.tag_line+" · "+profile.platform.toUpperCase(),match_id:matchId||"",kind:kind||"goal"}));window.location.hash="#training"}
+function NewMatchRow({g,assets,onNote}) {
   const result=<span className={profileStyles.result+(g.win?'':' '+profileStyles.loss)}>{g.win?'Победа':'Поражение'}</span>;
   const champ=<span className={profileStyles.champ}><ChampionImage champion={g.champion} id={g.champion_id} assets={assets}/>{g.champion||'Чемпион'}</span>;
   const kills=[g.kills,g.deaths,g.assists].map(v=>v??'—').join(' / ');
@@ -70,7 +71,7 @@ function NewMatchRow({g,assets}) {
   return <details className={profileStyles.match}><summary>
     <div className={profileStyles.desktopMatch}>{champ}<span>{matchDate(g)}</span><span>{mode}</span><span>{roleNames[g.role]||'—'}</span>{result}<span>{kills} ›</span></div>
     <div className={profileStyles.mobileMatch}>{champ}<dl><dt>Дата</dt><dd>{matchDate(g)}</dd><dt>Режим</dt><dd>{mode}</dd><dt>Роль</dt><dd>{roleNames[g.role]||'—'}</dd><dt>Итог</dt><dd>{result}</dd><dt>K / D / A</dt><dd>{kills}</dd></dl></div>
-  </summary><MatchDetails match={g} assets={assets}/></details>;
+  </summary><MatchDetails match={g} assets={assets}/>{onNote&&<button className={profileStyles.link} onClick={onNote}>Добавить личную заметку →</button>}</details>;
 }
 function ProfileView({profile,games,assets,loading,onRefresh,onNewSearch,historyStatus,onRetry,error,accountName}) {
   const [tab,setTab]=useState('overview'),[filter,setFilter]=useState('all');
@@ -92,12 +93,12 @@ function ProfileView({profile,games,assets,loading,onRefresh,onNewSearch,history
     {(tab==='overview'||tab==='matches')&&<div className={tab==='overview'?profileStyles.overview:undefined}><section className={profileStyles.section}><h2>{tab==='overview'?'Последние матчи':'История матчей'}</h2>
       {tab==='matches'&&<div className={profileStyles.filters}>{[['all','Все'],['wins','Победы'],['losses','Поражения']].map(([v,l])=><button key={v} type="button" aria-pressed={filter===v} onClick={()=>setFilter(v)}>{l}</button>)}</div>}
       <div className={profileStyles.tableHead}><span>Чемпион</span><span>Дата</span><span>Режим</span><span>Роль</span><span>Итог</span><span>K / D / A</span></div>
-      {displayed.length?displayed.map(g=><NewMatchRow key={g.id} g={g} assets={assets}/>):<p className={profileStyles.empty}>Матчи не найдены.</p>}
+      {displayed.length?displayed.map(g=><NewMatchRow key={g.id} g={g} assets={assets} onNote={accountName?()=>openTraining(profile,g.id,"note"):undefined}/>):<p className={profileStyles.empty}>Матчи не найдены.</p>}
       <p className={profileStyles.note}>{historyStatus||'Загружено матчей: '+total}</p>{historyStatus.startsWith('Ошибка:')&&<button className={profileStyles.link} onClick={onRetry}>Продолжить загрузку</button>}
       {tab==='overview'&&<button className={profileStyles.link} onClick={()=>setTab('matches')}>Вся история матчей →</button>}
     </section>{tab==='overview'&&<aside className={profileStyles.winrate}><h2>Процент побед</h2><div className={profileStyles.rateLine}><span>Последние {last.length} игр</span><strong>{last.length?percentage(last)+'%':'—'}</strong></div><div className={profileStyles.track}><i style={{width:percentage(last)+'%'}}/></div>
       {games.length>=40?<><div className={profileStyles.rateLine}><span>Предыдущие 20 игр</span><strong>{percentage(previous)}%</strong></div><div className={profileStyles.track+' '+profileStyles.mutedTrack}><i style={{width:percentage(previous)+'%'}}/></div></>:<p className={profileStyles.note}>Для сравнения двух периодов нужно 40 матчей. Сейчас загружено {total}.</p>}
-      <p className={profileStyles.note}>Фарм в минуту: {sum('duration_seconds')?(sum('cs')/(sum('duration_seconds')/60)).toFixed(1):'—'}</p><p className={profileStyles.note}>Средний урон: {total?Math.round(sum('damage')/total).toLocaleString('ru-RU'):'—'}</p></aside>}</div>}
+      <p className={profileStyles.note}>Фарм в минуту: {sum('duration_seconds')?(sum('cs')/(sum('duration_seconds')/60)).toFixed(1):'—'}</p><p className={profileStyles.note}>Средний урон: {total?Math.round(sum('damage')/total).toLocaleString('ru-RU'):'—'}</p>{accountName&&<button className={profileStyles.link} onClick={()=>openTraining(profile,null,"goal")}>Сохранить цель тренировки →</button>}</aside>}</div>}
     {tab==='champions'&&<section className={profileStyles.section}><h2>Чемпионы</h2><table className={profileStyles.breakdown}><thead><tr><th>Чемпион</th><th>Матчи</th><th>Победы</th><th>Винрейт</th></tr></thead><tbody>{champions.map(c=><tr key={c.name}><td><span className={profileStyles.champ}><ChampionImage champion={c.name} id={c.id} assets={assets}/>{c.name}</span></td><td>{c.total}</td><td>{c.wins}</td><td>{pct(c.wins,c.total)}%</td></tr>)}</tbody></table></section>}
     {tab==='roles'&&<section className={profileStyles.section}><h2>Распределение по ролям</h2><table className={profileStyles.breakdown}><thead><tr><th>Роль</th><th>Матчи</th><th>Победы</th><th>Винрейт</th></tr></thead><tbody>{roleCount.map(([r,count])=>{const roleWins=games.filter(g=>g.role===r&&g.win).length;return <tr key={r}><td>{roleNames[r]||r}</td><td>{count}</td><td>{roleWins}</td><td>{pct(roleWins,count)}%</td></tr>})}</tbody></table></section>}
   </main></SiteFrame>;

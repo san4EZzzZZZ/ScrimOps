@@ -34,7 +34,7 @@ export function AccountPage({auth}:{auth:AuthState}) {
   return <><Hero crumb="Аккаунт" title={u.handle} description={u.email} action={<button className={s.secondary} disabled={a.busy} onClick={async()=>{if(await a.run(auth.logout))window.location.hash='#profile'}}>Выйти</button>}/>
     <Message error={a.error}/>
     <div className={s.teamsGrid}>
-      {[['Моя анкета','#my-listing','Опубликуй позицию, ранг и доступность.'],['Мои команды','#my-teams','Создай состав или проверь участников.'],['Приглашения','#invitations','Входящие и отправленные приглашения.'],['Заявки','#applications','Мои заявки и решения капитанов.'],['Уведомления','#notifications','Изменения расписания и состава.']].map(([title,href,description])=><section className={s.panel} key={href}><h2>{title}</h2><p className={s.note}>{description}</p><a className={s.link} href={href}>Открыть →</a></section>)}
+      {[['Моя анкета','#my-listing','Опубликуй позицию, ранг и доступность.'],['Мои команды','#my-teams','Создай состав или проверь участников.'],['Приглашения','#invitations','Входящие и отправленные приглашения.'],['Заявки','#applications','Мои заявки и решения капитанов.'],['Мои тренировки','#training','Личные цели и заметки по матчам.'],['Уведомления','#notifications','Изменения расписания и состава.']].map(([title,href,description])=><section className={s.panel} key={href}><h2>{title}</h2><p className={s.note}>{description}</p><a className={s.link} href={href}>Открыть →</a></section>)}
     </div><section className={s.section}><h2>Игровой профиль</h2><p className={s.note}>Можно указать Riot ID в анкете. Это не подтверждение владения аккаунтом Riot; для такой отметки понадобится RSO.</p><a className={s.link} href="#profile">Поиск Riot ID →</a></section>
   </>;
 }

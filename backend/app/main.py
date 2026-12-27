@@ -13,6 +13,7 @@ from app.platform.auth import router as auth_router
 from app.platform.teams import router as teams_router
 from app.platform.scrims import router as scrims_router
 from app.platform.tournaments import router as tournaments_router
+from app.platform.training import router as training_router
 
 app = FastAPI(
     title="ScrimOps API",
@@ -26,6 +27,7 @@ app.include_router(auth_router)
 app.include_router(teams_router)
 app.include_router(scrims_router)
 app.include_router(tournaments_router)
+app.include_router(training_router)
 
 @app.get("/health", summary="Проверка состояния сервиса")
 async def health_check():

@@ -119,6 +119,7 @@ with sync_playwright() as pw:
     goto(b,'#profile');b.locator('#riot-id').fill('Raven#RU1')
     b.get_by_role('button',name='Найти игрока').click()
     expect(b.get_by_text('ДЕМОДАННЫЕ',exact=True)).to_be_visible();width(b,390);pic(b,'mobile-profile')
+    a.get_by_role('button',name='Сохранить цель тренировки').click();a.get_by_label('Заголовок').fill('Проверить фарм');a.get_by_role('button',name='Сохранить запись').click();expect(a.get_by_text('Запись сохранена')).to_be_visible();a.get_by_role('button',name='Выполнено',exact=True).click();expect(a.get_by_text('Выполнена',exact=True)).to_be_visible()
     goto(b,'#tiers');expect(b.get_by_role('heading',name='Тир-лист чемпионов')).to_be_visible();expect(b.get_by_text('Демонстрационные данные: вымышленные матчи, не статистика Riot.')).to_be_visible();width(b,390);pic(b,'mobile-tiers')
     print('All browser flows passed; errors',err_a,err_b)
     assert not err_a and not err_b

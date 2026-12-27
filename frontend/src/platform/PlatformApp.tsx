@@ -4,10 +4,11 @@ import { AccountPage,AuthPage,ListingPage,NeedLogin,NotificationsPage } from './
 import { CatalogPage,MyTeamsPage,InvitationsPage,ApplicationsPage } from './TeamPages';
 import { ScrimsPage } from './ScrimPages';
 import { TournamentsPage } from './TournamentPages';
+import { TrainingPage } from './TrainingPage';
 import { Empty } from './components';
 import s from './platform.module.css';
 
-export const platformViews=['login','signup','account','players','teams','my-listing','my-teams','invitations','applications','scrims','notifications','tournaments'] as const;
+export const platformViews=['login','signup','account','players','teams','my-listing','my-teams','invitations','applications','scrims','notifications','tournaments','training'] as const;
 export type PlatformView=typeof platformViews[number];
 export function isPlatformView(view:string):view is PlatformView{return (platformViews as readonly string[]).includes(view)}
 export function PlatformApp({view,auth}:{view:PlatformView;auth:AuthState}) {
@@ -24,6 +25,7 @@ export function PlatformApp({view,auth}:{view:PlatformView;auth:AuthState}) {
   else if(view==='invitations')content=<InvitationsPage user={user}/>;
   else if(view==='applications')content=<ApplicationsPage user={user}/>;
   else if(view==='scrims')content=<ScrimsPage user={user}/>;
+  else if(view==='training')content=<TrainingPage user={user}/>;
   else content=<NotificationsPage user={user}/>;
   return <SiteFrame accountName={user?.handle} active={view}><main className={s.content}>{content}</main></SiteFrame>;
 }
