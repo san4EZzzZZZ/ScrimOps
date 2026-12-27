@@ -376,3 +376,25 @@ class ScrimDisputeMessage(Base):
     note: Mapped[str]=mapped_column(Text)
     url: Mapped[str]=mapped_column(String(500),default="")
     created_at: Mapped[int]=mapped_column(default=now)
+
+
+class UserPreference(Base):
+    __tablename__="scrim_user_preferences"
+    user_id: Mapped[str]=mapped_column(ForeignKey("scrim_users.id",ondelete="CASCADE"),primary_key=True)
+    team: Mapped[bool]=mapped_column(Boolean,default=True,server_default=true())
+    scrim: Mapped[bool]=mapped_column(Boolean,default=True,server_default=true())
+    tournament: Mapped[bool]=mapped_column(Boolean,default=True,server_default=true())
+    training: Mapped[bool]=mapped_column(Boolean,default=True,server_default=true())
+
+
+class SupportTicket(Base):
+    __tablename__="scrim_support_tickets"
+    id: Mapped[str]=mapped_column(String(36),primary_key=True,default=uid)
+    user_id: Mapped[str]=mapped_column(ForeignKey("scrim_users.id",ondelete="CASCADE"),index=True)
+    category: Mapped[str]=mapped_column(String(16))
+    subject: Mapped[str]=mapped_column(String(100))
+    body: Mapped[str]=mapped_column(Text)
+    status: Mapped[str]=mapped_column(String(16),default="open")
+    response: Mapped[str]=mapped_column(Text,default="")
+    created_at: Mapped[int]=mapped_column(default=now)
+    resolved_at: Mapped[int|None]=mapped_column(nullable=True)

@@ -112,7 +112,7 @@ async def check_booking(db: DB, item: Scrim, proposed_start: int | None = None, 
 
 async def send_alert(db: DB, team_id: str, message: str):
     t = await db.get(Team, team_id)
-    alert(db, t.captain_id, message, "#scrims")
+    await alert(db, t.captain_id, message, "#scrims")
 
 
 async def render(db: DB, s: Scrim) -> dict:

@@ -258,7 +258,7 @@ async def enter(id: str,body: Enter,db: DB,user: Writer):
         old.decision_note=""
     else:
         db.add(Entry(tournament_id=t.id,team_id=team.id,status="pending",roster_snapshot=members))
-    alert(db,t.organizer_id,f"{team.name}: заявка на {t.name}","#tournaments")
+    await alert(db,t.organizer_id,f"{team.name}: заявка на {t.name}","#tournaments")
     await db.commit()
     return await render(db,t)
 
@@ -286,7 +286,7 @@ async def decide(id: str,team_id: str,body: Decision,db: DB,user: Writer):
     entry.status=desired
     t.seed_order=[]
     entry.decision_note=body.note.strip()
-    alert(db,team.captain_id,f"Заявка на {t.name}: {'допущена' if body.approve else 'отклонена'}"+(f" — {body.note}" if body.note else ""),"#tournaments")
+    await alert(db,team.captain_id,f"Заявка на {t.name}: {'допущена' if body.approve else 'отклонена'}"+(f" — {body.note}" if body.note else ""),"#tournaments")
     await db.commit()
     return await render(db,t)
 
@@ -397,7 +397,7 @@ async def captain_report(id: str,match_id: str,body: CaptainReport,db: DB,user: 
     if t.status!="active" or m.winner_id or not m.team_a_id or not m.team_b_id:
         raise HTTPException(409,"Матч не принимает отчёты")
     db.add(TournamentReport(match_id=m.id,team_id=body.team_id,wins_a=a,wins_b=b,note=body.note))
-    alert(db,t.organizer_id,f"{t.name}: получен отчёт капитана","#tournaments")
+    await alert(db,t.organizer_id,f"{t.name}: получен отчёт капитана","#tournaments")
     await db.commit()
     return await render(db,t)
 

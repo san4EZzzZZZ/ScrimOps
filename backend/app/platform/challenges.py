@@ -112,7 +112,7 @@ async def create_duel(body:DuelStart,db:DB,user:Writer):
     duplicate=await db.scalar(select(FriendlyDuel.id).where(or_(and_(FriendlyDuel.inviter_id==user.id,FriendlyDuel.invitee_id==other.id),and_(FriendlyDuel.inviter_id==other.id,FriendlyDuel.invitee_id==user.id)),or_(and_(FriendlyDuel.status=='pending',FriendlyDuel.invite_expires_at>now()),and_(FriendlyDuel.status=='active',FriendlyDuel.ends_at>now()))).limit(1))
     if duplicate:raise HTTPException(409,'У вас уже есть активный вызов')
     d=FriendlyDuel(inviter_id=user.id,invitee_id=other.id,link_a_id=link.id,profile_a=profile(link),template_id=body.template_id,duration_days=body.duration_days,invite_expires_at=now()+7*86400,demo_mode=demo.enabled())
-    db.add(d);alert(db,other.id,'Получен дружеский вызов: сравнение публичных игровых показателей','#duels');await db.commit();return await duel_json(db,d)
+    db.add(d);await alert(db,other.id,'Получен дружеский вызов: сравнение публичных игровых показателей','#duels');await db.commit();return await duel_json(db,d)
 
 @router.post('/duels/{id}/answer')
 async def answer_duel(id:str,body:DuelAnswer,db:DB,user:Writer):
@@ -126,13 +126,13 @@ async def answer_duel(id:str,body:DuelAnswer,db:DB,user:Writer):
         if (link.name_key,link.tag_key)==(d.profile_a['game_name'].casefold(),d.profile_a['tag_line'].casefold()):raise HTTPException(422,'Выберите другой игровой профиль')
         d.link_b_id=link.id;d.profile_b=profile(link);d.starts_at=now();d.ends_at=d.starts_at+d.duration_days*86400;d.status='active'
     else:d.status='declined'
-    alert(db,d.inviter_id,'Дружеский вызов '+('принят' if body.accept else 'отклонён'),'#duels');await db.commit();return await duel_json(db,d)
+    await alert(db,d.inviter_id,'Дружеский вызов '+('принят' if body.accept else 'отклонён'),'#duels');await db.commit();return await duel_json(db,d)
 
 @router.post('/duels/{id}/cancel')
 async def cancel_duel(id:str,db:DB,user:Writer):
     d=await find_duel(db,id,user)
     if d.inviter_id!=user.id or d.status!='pending':raise HTTPException(409,'Отозвать можно только исходящий ожидающий вызов')
-    d.status='cancelled';alert(db,d.invitee_id,'Дружеский вызов отозван','#duels');await db.commit();return await duel_json(db,d)
+    d.status='cancelled';await alert(db,d.invitee_id,'Дружеский вызов отозван','#duels');await db.commit();return await duel_json(db,d)
 
 @router.post('/duels/{id}/check')
 async def check_duel(id:str,db:DB,user:Writer):

@@ -89,8 +89,8 @@ async def join(team_id:str,body:Join,db:DB,user:Writer):
         for x,y in ((entry,peer),(peer,entry)):
             x.status='found';x.pair_id=pair;x.peer_team_id=y.team_id;x.matched_start=meeting;x.ready=False;x.expires_at=deadline
         other=await db.get(Team,peer.team_id)
-        alert(db,team.captain_id,'Найден соперник для тренировочной встречи','#practice-queue')
-        alert(db,other.captain_id,'Найден соперник для тренировочной встречи','#practice-queue')
+        await alert(db,team.captain_id,'Найден соперник для тренировочной встречи','#practice-queue')
+        await alert(db,other.captain_id,'Найден соперник для тренировочной встречи','#practice-queue')
         break
     await db.commit();return await present(db,team,user,entry)
 
@@ -112,7 +112,7 @@ async def ready(team_id:str,body:Ready,db:DB,user:Writer):
         db.add(s);await db.flush();await check_booking(db,s)
         db.add(Proposal(scrim_id=s.id,version=1,team_id=a,starts_at=s.starts_at,duration_minutes=s.duration_minutes))
         for x in (entry,peer):x.status='confirmed';x.scrim_id=s.id
-        other=await db.get(Team,peer.team_id);alert(db,team.captain_id,'Тренировочная встреча подтверждена обоими составами','#scrims');alert(db,other.captain_id,'Тренировочная встреча подтверждена обоими составами','#scrims')
+        other=await db.get(Team,peer.team_id);await alert(db,team.captain_id,'Тренировочная встреча подтверждена обоими составами','#scrims');await alert(db,other.captain_id,'Тренировочная встреча подтверждена обоими составами','#scrims')
     await db.commit();return await present(db,team,user,entry)
 
 @router.post('/{team_id}/cancel')
@@ -124,6 +124,6 @@ async def cancel(team_id:str,body:Cancel,db:DB,user:Writer):
     peer=await db.get(PracticeQueueEntry,entry.peer_team_id) if entry.peer_team_id else None
     if peer and peer.pair_id==entry.pair_id and peer.status=='found':
         peer.status='searching' if peer.preferred_start>now()+300 else 'expired';peer.pair_id=None;peer.peer_team_id=None;peer.matched_start=None;peer.ready=False;peer.expires_at=now()+SEARCH_TTL
-        other=await db.get(Team,peer.team_id);alert(db,other.captain_id,'Соперник отменил поиск тренировочной встречи','#practice-queue')
+        other=await db.get(Team,peer.team_id);await alert(db,other.captain_id,'Соперник отменил поиск тренировочной встречи','#practice-queue')
     entry.status='cancelled';entry.ready=False;entry.pair_id=None;entry.peer_team_id=None;entry.matched_start=None
     await db.commit();return await present(db,team,user,entry)

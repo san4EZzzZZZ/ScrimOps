@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, func, or_, update
 from sqlalchemy.exc import IntegrityError
 from .auth import DB, Reader, Writer, user_public
-from .models import User, Listing, Team, Membership, Invitation, Notification, now
+from .models import User, Listing, Team, Membership, Invitation, Notification, UserPreference, now
 
 router = APIRouter(prefix="/api/v1", tags=["Игроки и команды"])
 Position = Literal["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"]
@@ -62,7 +62,10 @@ class AnswerInput(BaseModel):
     accept: bool
 
 
-def alert(db: DB, user_id: str, text: str, target: str) -> None:
+async def alert(db: DB, user_id: str, text: str, target: str) -> None:
+    category=next((k for k,v in NOTICE_CATEGORIES.items() if target in v),None)
+    preference=await db.get(UserPreference,user_id)
+    if category and preference and not getattr(preference,category):return
     db.add(Notification(user_id=user_id, text=text[:240], target=target))
 
 
@@ -236,7 +239,7 @@ async def invite(team_id: str, body: InviteInput, db: DB, user: Writer):
         return await invite_json(db, previous)
     item = Invitation(team_id=team.id, user_id=body.user_id, position=body.position, expires_at=now() + 7*86400)
     db.add(item)
-    alert(db, body.user_id, f"{team.name} приглашает в состав", "#invitations")
+    await alert(db, body.user_id, f"{team.name} приглашает в состав", "#invitations")
     await db.commit()
     return await invite_json(db, item)
 
@@ -266,7 +269,7 @@ async def answer(invite_id: str, body: AnswerInput, db: DB, user: Writer):
             raise HTTPException(409, "Позиция уже занята или игрок состоит в команде")
         db.add(Membership(team_id=team.id, user_id=user.id, position=item.position, role="member"))
     item.status = desired
-    alert(db, team.captain_id, f"{user.display_name}: {'принял' if body.accept else 'отклонил'} приглашение", "#invitations")
+    await alert(db, team.captain_id, f"{user.display_name}: {'принял' if body.accept else 'отклонил'} приглашение", "#invitations")
     try:
         await db.commit()
     except IntegrityError:
@@ -283,7 +286,7 @@ async def withdraw_invitation(invite_id:str,db:DB,user:Writer):
     if item.status=="withdrawn":return await invite_json(db,item)
     if item.status!="pending" or item.expires_at<=now():raise HTTPException(409,"Приглашение больше не действует")
     item.status="withdrawn"
-    alert(db,item.user_id,f"{team.name}: приглашение отозвано","#invitations")
+    await alert(db,item.user_id,f"{team.name}: приглашение отозвано","#invitations")
     await db.commit()
     return await invite_json(db,item)
 
@@ -350,7 +353,7 @@ async def apply_to_team(team_id: str, body: ApplicationInput, db: DB, user: Writ
         return await application_json(db,previous)
     item=Application(team_id=team.id,user_id=user.id,position=body.position,note=body.note,expires_at=now()+7*86400)
     db.add(item)
-    alert(db,team.captain_id,f"{user.display_name} подал заявку в {team.name}","#applications")
+    await alert(db,team.captain_id,f"{user.display_name} подал заявку в {team.name}","#applications")
     await db.commit()
     return await application_json(db,item)
 
@@ -371,7 +374,7 @@ async def withdraw_application(application_id:str,db:DB,user:Writer):
     if item.status!="pending" or item.expires_at<=now():raise HTTPException(409,"Заявка больше не действует")
     team=await get_team(db,item.team_id)
     item.status="withdrawn"
-    alert(db,team.captain_id,f"{user.display_name}: заявка отозвана","#applications")
+    await alert(db,team.captain_id,f"{user.display_name}: заявка отозвана","#applications")
     await db.commit()
     return await application_json(db,item)
 
@@ -393,7 +396,7 @@ async def answer_application(application_id: str, body: AnswerInput, db: DB,user
             raise HTTPException(409,"Позиция уже занята или игрок в составе")
         db.add(Membership(team_id=team.id,user_id=item.user_id,position=item.position,role="member"))
     item.status=desired
-    alert(db,item.user_id,f"Заявка в {team.name}: {'принята' if body.accept else 'отклонена'}","#applications")
+    await alert(db,item.user_id,f"Заявка в {team.name}: {'принята' if body.accept else 'отклонена'}","#applications")
     try:
         await db.commit()
     except IntegrityError:
@@ -410,7 +413,7 @@ async def remove_member(team_id: str,member_id: str,db: DB,user: Writer):
     member=await db.get(Membership,(team.id,member_id))
     if member is None:raise HTTPException(404,"Участник не найден")
     await db.delete(member)
-    alert(db,member_id,f"Вы больше не в составе {team.name}","#my-teams")
+    await alert(db,member_id,f"Вы больше не в составе {team.name}","#my-teams")
     await db.commit()
     return await team_json(db,team)
 
@@ -423,7 +426,7 @@ async def leave_team(team_id: str,db: DB,user: Writer):
     member=await db.get(Membership,(team.id,user.id))
     if not member:raise HTTPException(404,"Вы не состоите в этой команде")
     await db.delete(member)
-    alert(db,team.captain_id,f"{user.display_name} покинул состав {team.name}","#my-teams")
+    await alert(db,team.captain_id,f"{user.display_name} покинул состав {team.name}","#my-teams")
     await db.commit()
     return {"ok":True}
 
@@ -440,6 +443,6 @@ async def assign_role(team_id:str,member_id:str,body:RoleInput,db:DB,user:Writer
     if member is None:raise HTTPException(404,"Участник не найден")
     member.role=body.role
     role_names={"member":"игрок","manager":"менеджер","coach":"тренер"}
-    alert(db,member_id,f"{team.name}: назначена роль {role_names[body.role]}","#my-teams")
+    await alert(db,member_id,f"{team.name}: назначена роль {role_names[body.role]}","#my-teams")
     await db.commit()
     return await team_json(db,team)

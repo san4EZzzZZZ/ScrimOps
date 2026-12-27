@@ -34,24 +34,28 @@ export async function api<T>(path: string, options: { method?: string; body?: un
     body: options.body === undefined ? undefined : JSON.stringify(options.body), credentials:'same-origin', signal:options.signal });
   const data = await response.json().catch(()=>null);
   if(!response.ok) {
+    if(response.status===401&&!['/auth/login','/auth/register','/auth/me','/auth/password'].includes(path)&&!path.startsWith('/auth/reset/'))window.dispatchEvent(new Event('scrimops-auth-expired'));
     const detail = data?.detail;
     throw new ApiError(response.status, typeof detail==='string' ? detail : Array.isArray(detail)
       ? detail.map((x:{msg?:string})=>x.msg?.replace(/^Value error, /,'')).filter(Boolean).join(' · ') : 'Сервис временно недоступен');
   }
   return data as T;
 }
-export type AuthState = { user: Account | null; loading:boolean; login:(email:string,password:string)=>Promise<void>;
+export type AuthState = { user: Account | null; loading:boolean; expired:boolean; login:(email:string,password:string)=>Promise<void>;
   register:(email:string,handle:string,password:string)=>Promise<void>; logout:()=>Promise<void>; changePassword:(current:string,next:string)=>Promise<void> };
+function rememberAuth(known:boolean){try{if(known)sessionStorage.setItem('scrimops-session-known','1');else sessionStorage.removeItem('scrimops-session-known')}catch{}}
+function knownAuth(){try{return sessionStorage.getItem('scrimops-session-known')==='1'}catch{return false}}
 export function useAuth():AuthState {
-  const [user,setUser]=useState<Account|null>(null);
+  const [user,setUser]=useState<Account|null>(null),[expired,setExpired]=useState(false);
   const [loading,setLoading]=useState(true);
-  useEffect(()=>{const c=new AbortController();api<Account>('/auth/me',{signal:c.signal}).then(setUser).catch(()=>{}).finally(()=>{if(!c.signal.aborted)setLoading(false)});return()=>c.abort()},[]);
-  const login=useCallback(async(email:string,password:string)=>{setUser(await api<Account>('/auth/login',{method:'POST',body:{email,password}}));},[]);
-  const register=useCallback(async(email:string,handle:string,password:string)=>{setUser(await api<Account>('/auth/register',{method:'POST',body:{email,handle,password}}));},[]);
-  const logout=useCallback(async()=>{await api('/auth/logout',{method:'POST',csrf:user?.csrf});setUser(null)},[user]);
-  const changePassword=useCallback(async(current:string,next:string)=>{setUser(await api<Account>('/auth/password',{method:'POST',csrf:user?.csrf,body:{current_password:current,new_password:next}}))},[user]);
-  return {user,loading,login,register,logout,changePassword};
+  useEffect(()=>{const c=new AbortController();const expire=()=>{if(knownAuth()){setUser(null);setExpired(true)}};window.addEventListener('scrimops-auth-expired',expire);api<Account>('/auth/me',{signal:c.signal}).then(u=>{setUser(u);rememberAuth(true);setExpired(false)}).catch(e=>{if(e instanceof ApiError&&e.status===401&&knownAuth())setExpired(true)}).finally(()=>{if(!c.signal.aborted)setLoading(false)});return()=>{c.abort();window.removeEventListener('scrimops-auth-expired',expire)}},[]);
+  const login=useCallback(async(email:string,password:string)=>{setUser(await api<Account>('/auth/login',{method:'POST',body:{email,password}}));rememberAuth(true);setExpired(false)},[]);
+  const register=useCallback(async(email:string,handle:string,password:string)=>{setUser(await api<Account>('/auth/register',{method:'POST',body:{email,handle,password}}));rememberAuth(true);setExpired(false)},[]);
+  const logout=useCallback(async()=>{await api('/auth/logout',{method:'POST',csrf:user?.csrf});setUser(null);rememberAuth(false);setExpired(false)},[user]);
+  const changePassword=useCallback(async(current:string,next:string)=>{setUser(await api<Account>('/auth/password',{method:'POST',csrf:user?.csrf,body:{current_password:current,new_password:next}}));rememberAuth(true);setExpired(false)},[user]);
+  return {user,loading,expired,login,register,logout,changePassword};
 }
+
 export function useData<T>(path:string|null, initial:T, pollMs=0) {
   const [data,setData]=useState<T>(initial);
   const [loading,setLoading]=useState(Boolean(path));

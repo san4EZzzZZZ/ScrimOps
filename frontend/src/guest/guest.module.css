@@ -684,3 +684,7 @@
 @media(max-width:850px) { .moreMenu { left:auto;right:0; } .navigation { gap:clamp(10px,2vw,24px); } }
 
 .noticeLink { position:relative; }.unreadDot { position:absolute;right:0;top:0;width:8px;height:8px;border-radius:50%;background:#68e8ba;border:1px solid #0b0e15; }
+
+.connectionBanner { max-width:1280px;width:100%;margin:12px auto 0;background:#292333;color:#ffd2a2;border:1px solid #6f563c;padding:12px 14px;border-radius:8px;font-size:13px; }.connectionBanner a { color:#68e8ba;font-weight:600; }
+
+.moreMenu { max-height:min(65vh,480px);overflow-y:auto; }

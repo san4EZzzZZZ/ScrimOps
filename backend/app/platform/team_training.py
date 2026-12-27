@@ -75,7 +75,7 @@ async def create(team_id:str,body:Create,db:DB,user:Writer):
                        note=body.note,match_ref=body.match_ref,due_at=due)
     db.add(t)
     if body.assignee_id and body.assignee_id!=user.id:
-        alert(db,body.assignee_id,f"{team.name}: назначена тренировочная задача","#team-training")
+        await alert(db,body.assignee_id,f"{team.name}: назначена тренировочная задача","#team-training")
     await db.commit()
     return await render(db,t)
 
@@ -130,7 +130,7 @@ async def edit_task(team_id:str,id:str,body:Create,db:DB,user:Writer):
     for k in ("title","note","match_ref","assignee_id"):setattr(item,k,getattr(body,k))
     item.due_at=due
     if item.assignee_id and previous!=item.assignee_id and item.assignee_id!=user.id:
-        alert(db,item.assignee_id,"Назначена тренировочная задача","#team-training")
+        await alert(db,item.assignee_id,"Назначена тренировочная задача","#team-training")
     await db.commit();return await render(db,item)
 
 async def report_json(db,r):
@@ -155,7 +155,7 @@ async def submit_task_report(team_id:str,id:str,body:ReportInput,db:DB,user:Writ
     if entry:entry.note=body.note;entry.updated_at=now()
     else:
         entry=TeamTrainingReport(task_id=id,user_id=user.id,note=body.note);db.add(entry)
-        if item.author_id!=user.id:alert(db,item.author_id,f"{team.name}: получен отчёт по задаче","#team-training")
+        if item.author_id!=user.id:await alert(db,item.author_id,f"{team.name}: получен отчёт по задаче","#team-training")
     await db.commit();return await report_json(db,entry)
 
 async def render_note(db,n):

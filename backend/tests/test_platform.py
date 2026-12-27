@@ -383,6 +383,30 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         await cap.patch(root+f"/members/{mu['id']}/role",json={"role":"member"})
         self.assertEqual((await manager.post(root+"/invitations",json={"user_id":ou["id"],"position":"JUNGLE"})).status_code,403)
 
+    async def test_notification_preferences_and_private_support_queue(self):
+        a,ua=await self.client("PrefsA");b,ub=await self.client("PrefsB");operator,uo=await self.client("SupportOperator")
+        prefs='/api/v1/settings/notifications'
+        self.assertTrue((await a.get(prefs)).json()['team'])
+        r=await b.put(prefs,json={'team':False,'scrim':True,'tournament':True,'training':True});self.assertEqual(r.status_code,200);self.assertFalse(r.json()['team'])
+        team=await self.team(a,"Preferences test")
+        self.assertEqual((await a.post('/api/v1/teams/'+team['id']+'/invitations',json={'user_id':ub['id'],'position':'MIDDLE'})).status_code,201)
+        self.assertEqual((await b.get('/api/v1/notifications/unread-count')).json()['count'],0)
+        self.assertEqual(len((await b.get('/api/v1/invitations')).json()),1)
+        await b.put(prefs,json={'team':True,'scrim':True,'tournament':True,'training':True})
+        await a.post('/api/v1/teams/'+team['id']+'/invitations',json={'user_id':ub['id'],'position':'JUNGLE'})
+        self.assertEqual((await b.get('/api/v1/notifications/unread-count')).json()['count'],1)
+        ticket=await b.post('/api/v1/support/tickets',json={'category':'bug','subject':'Test issue','body':'The synthetic issue report'})
+        self.assertEqual(ticket.status_code,201,ticket.text);id=ticket.json()['id']
+        self.assertEqual((await a.get('/api/v1/support/tickets')).json(),[])
+        self.assertEqual((await a.get('/api/v1/admin/support')).status_code,403)
+        self.assertEqual((await a.post('/api/v1/admin/support/'+id+'/resolve',json={'response':'Done'})).status_code,403)
+        async with self.sessions.begin() as db:
+            op=await db.get(User,uo['id']);op.is_admin=True
+        self.assertEqual(len((await operator.get('/api/v1/admin/support')).json()),1)
+        self.assertEqual((await operator.post('/api/v1/admin/support/'+id+'/resolve',json={'response':'Resolved internally'})).status_code,200)
+        self.assertEqual((await b.get('/api/v1/support/tickets')).json()[0]['response'],'Resolved internally')
+        self.assertEqual((await b.get('/api/v1/notifications/unread-count')).json()['count'],2)
+
     async def test_manual_dispute_materials_and_archive(self):
         a,ua=await self.client("EvidenceA");b,ub=await self.client("EvidenceB");operator,uo=await self.client("EvidenceAdmin");other,ux=await self.client("EvidenceOther")
         ta=await self.team(a,"Evidence A");tb=await self.team(b,"Evidence B")
