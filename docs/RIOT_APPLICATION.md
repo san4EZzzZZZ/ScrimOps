@@ -8,7 +8,7 @@ ScrimOps
 
 ## Product description (English draft)
 
-ScrimOps is an academic information-system project for League of Legends, focused on post-match learning and team organization. Players can search a public player profile by Riot ID and region, inspect match history, review supported public match timelines, and create personal training notes. Registered ScrimOps users can publish recruitment listings, organize team rosters, schedule scrims and participate in learning-oriented tournament brackets.
+ScrimOps is an academic information-system project for League of Legends, focused on post-match learning and team organization. Players can search a public player profile by Riot ID and region, inspect match history, review supported public match timelines, and create personal training notes. Registered ScrimOps users can publish recruitment listings, organize team rosters, schedule scrims and participate in learning-oriented tournament brackets with organizer-defined schedules, no entry fees, no gambling, and at least twenty participants for non-demo events.
 
 The analytics module aggregates a bounded sample of Ranked Solo/Duo matches. It presents observed champion, role and final-item statistics with sample sizes and clear uncertainty labels. Historical and demonstration data are distinguished from current live data. The planned extension will group observations by patch and selectively process timelines for start items and build sequences, with transparent coverage. It is not a real-time competitive-assistance tool, does not expose hidden players, and does not create an alternate player skill rating/MMR/ELO. It is independent of Riot Games and does not claim endorsement or ownership verification.
 

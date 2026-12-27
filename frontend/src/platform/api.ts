@@ -20,8 +20,8 @@ export type Scrim = {
   reports: { team_id: string; wins_a: number; wins_b: number; note: string }[];
   proposals: { version: number; team_id: string; starts_at: number; duration_minutes: number }[];
 };
-export type Tournament = { id: string; name: string; platform: string; description: string; organizer_id: string; status: string; starts_at: number; capacity: number; best_of: number; demo_mode: boolean; admitted_count: number; entries: (TeamName & {status:string; roster_count:number})[]; matches: {
-  id: string; round: number; slot: number; team_a: TeamName | null; team_b: TeamName | null; score_a: number | null; score_b: number | null; winner_id: string | null; report_state: string; reported_team_ids: string[];
+export type Tournament = { id: string; name: string; platform: string; description: string; organizer_id: string; status: string; starts_at: number; rules:string;registration_deadline:number|null;registration_closed:boolean;seed_order:string[];capacity: number; best_of: number; demo_mode: boolean; admitted_count: number; entries: (TeamName & {status:string; roster_count:number})[]; matches: {
+  id: string; round: number; slot: number; team_a: TeamName | null; team_b: TeamName | null; score_a: number | null; score_b: number | null; winner_id: string | null; scheduled_at:number|null;report_state: string; reported_team_ids: string[];
 }[] };
 export type Notice = { id: string; text: string; target: string; read: boolean; created_at: number; category?:string };
 
@@ -79,7 +79,7 @@ export function useData<T>(path:string|null, initial:T, pollMs=0) {
 export const POSITIONS:Record<Position,string>={TOP:'Топ',JUNGLE:'Лес',MIDDLE:'Мид',BOTTOM:'Керри',UTILITY:'Поддержка'};
 export const SERVERS=['ru','euw','eune','tr','na','br','lan','las','kr','jp','oce','sg','ph','tw','th','vn'];
 export const dateLabel=(epoch:number)=>new Date(epoch*1000).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
-export const STATUS:Record<string,string>={pending:'Ожидает ответа',confirmed:'Подтверждён',reported:'Ожидает счёта',matched:'Счёт согласован',waiting:'Отчётов нет',completed:'Завершён',disputed:'Спор',declined:'Отклонён',cancelled:'Отменён',accepted:'Принято',admitted:'Допущена',rejected:'Отклонена',withdrawn:'Отозвана',expired:'Истёк срок',open:'Свободно',blocked:'Интервал занят',consumed:'Предложение получено',registration:'Идёт набор',active:'Идут матчи'};
+export const STATUS:Record<string,string>={pending:'Ожидает ответа',confirmed:'Подтверждён',reported:'Ожидает счёта',matched:'Счёт согласован',waiting:'Отчётов нет',completed:'Завершён',disputed:'Спор',declined:'Отклонён',cancelled:'Отменён',accepted:'Принято',admitted:'Допущена',rejected:'Отклонена',withdrawn:'Отозвана',expired:'Истёк срок',open:'Свободно',blocked:'Интервал занят',consumed:'Предложение получено',registration:'Идёт набор',closed:'Регистрация закрыта',draft:'Черновик',active:'Идут матчи'};
 
 export const TEAM_ROLES:Record<string,string>={captain:'Капитан',member:'Игрок',manager:'Менеджер',coach:'Тренер'};
 export function teamRole(team:Team,userId?:string):string|undefined {

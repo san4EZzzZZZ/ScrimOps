@@ -256,7 +256,8 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         a,b=await self.team(ca,"Admission one"),await self.team(cb,"Admission two")
         body={"name":"Admission Cup","platform":"ru","capacity":2,"best_of":1,"starts_at":self.future}
         with patch.dict(os.environ,{"GAME_PROVIDER":"riot"}):
-            r=await ca.post("/api/v1/tournaments",json=body);self.assertEqual(r.status_code,201)
+            r=await ca.post("/api/v1/tournaments",json=body);self.assertEqual(r.status_code,422)
+            r=await ca.post("/api/v1/tournaments",json={**body,"capacity":4});self.assertEqual(r.status_code,201)
             path=f"/api/v1/tournaments/{r.json()['id']}"
             self.assertEqual((await ca.post(path+"/entries",json={"team_id":a["id"]})).status_code,409)
         with patch.dict(os.environ,{"GAME_PROVIDER":"demo"}):
@@ -381,6 +382,50 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         # Revoke role and immediately disable further delegated actions.
         await cap.patch(root+f"/members/{mu['id']}/role",json={"role":"member"})
         self.assertEqual((await manager.post(root+"/invitations",json={"user_id":ou["id"],"position":"JUNGLE"})).status_code,403)
+
+    async def test_tournament_sixteen_team_bracket(self):
+        from app.platform.models import Tournament,Team,Entry
+        a,ua=await self.client("CupSixteen")
+        with patch.dict(os.environ,{'GAME_PROVIDER':'demo'}):
+            r=await a.post('/api/v1/tournaments',json={'name':'Cup16','platform':'ru','capacity':16,'best_of':1,'starts_at':self.future})
+        self.assertEqual(r.status_code,201,r.text);tid=r.json()['id']
+        async with self.sessions.begin() as db:
+            for i in range(16):
+                user=User(email=f'fake16-{i}@example.test',handle=f'fake16-{i}',display_name=f'Fake16-{i}',password_hash='synthetic-not-used');db.add(user);await db.flush()
+                t=Team(name=f'Fake team {i}',slug=f'fake-team-{i}',platform='ru',captain_id=user.id);db.add(t);await db.flush();db.add(Membership(team_id=t.id,user_id=user.id,position='TOP',role='captain'));db.add(Entry(tournament_id=tid,team_id=t.id,status='admitted'))
+        r=await a.post('/api/v1/tournaments/'+tid+'/start');self.assertEqual(r.status_code,200,r.text);matches=r.json()['matches'];self.assertEqual(len(matches),15);self.assertEqual(sum(m['round']==1 for m in matches),8);self.assertTrue(all(m['team_a'] and m['team_b'] for m in matches if m['round']==1))
+
+    async def test_tournament_draft_regulation_seed_and_round_schedule(self):
+        a,ua=await self.client("DraftOrganizer");b,ub=await self.client("DraftCaptain")
+        ta=await self.team(a,"Draft Team A");tb=await self.team(b,"Draft Team B")
+        body={'name':'Draft Cup','platform':'ru','capacity':2,'best_of':3,'starts_at':self.future,'publish':False,'rules':'Учебные правила'}
+        with patch.dict(os.environ,{'GAME_PROVIDER':'demo'}):
+            result=await a.post('/api/v1/tournaments',json=body)
+        self.assertEqual(result.status_code,201,result.text);t=result.json();self.assertEqual(t['status'],'draft');base='/api/v1/tournaments/'+t['id']
+        self.assertEqual((await b.get(base)).status_code,404)
+        self.assertNotIn(t['id'],[x['id'] for x in (await b.get('/api/v1/tournaments')).json()])
+        self.assertIn(t['id'],[x['id'] for x in (await a.get('/api/v1/tournaments/mine')).json()])
+        self.assertEqual((await b.post(base+'/publish')).status_code,403)
+        self.assertEqual((await a.patch(base+'/draft',json={**body,'rules':'Уточнённые правила'})).json()['rules'],'Уточнённые правила')
+        self.assertEqual((await a.post(base+'/publish')).json()['status'],'registration')
+        self.assertEqual((await a.post(base+'/entries',json={'team_id':ta['id']})).status_code,201)
+        self.assertEqual((await a.patch(base+'/registration',json={'closed':True})).json()['status'],'closed')
+        self.assertEqual((await b.post(base+'/entries',json={'team_id':tb['id']})).status_code,409)
+        self.assertEqual((await a.post(base+'/entries/'+ta['id']+'/decision',json={'approve':True})).status_code,200)
+        self.assertEqual((await a.patch(base+'/registration',json={'closed':False})).status_code,200)
+        self.assertEqual((await b.post(base+'/entries',json={'team_id':tb['id']})).status_code,201)
+        self.assertEqual((await a.post(base+'/entries/'+tb['id']+'/decision',json={'approve':False})).status_code,422)
+        self.assertEqual((await a.post(base+'/entries/'+tb['id']+'/decision',json={'approve':True})).status_code,200)
+        review=await b.get(base+'/entries/'+tb['id']+'/review');self.assertEqual(review.json()['status'],'admitted')
+        self.assertEqual((await b.get(base+'/entries/'+ta['id']+'/review')).status_code,403)
+        self.assertEqual((await b.post(base+'/entries/'+tb['id']+'/refresh-roster')).status_code,200)
+        self.assertEqual((await a.post(base+'/seed',json={'team_ids':[ta['id'],ta['id']]})).status_code,422)
+        order=[tb['id'],ta['id']];self.assertEqual((await a.post(base+'/seed',json={'team_ids':order})).json()['seed_order'],order)
+        started=(await a.post(base+'/start')).json();m=started['matches'][0];self.assertEqual(m['team_a']['id'],tb['id'])
+        stamp=(datetime.now(timezone.utc)+timedelta(days=2)).isoformat()
+        self.assertEqual((await b.patch(base+'/rounds/1/schedule',json={'starts_at':stamp})).status_code,403)
+        r=await a.patch(base+'/rounds/1/schedule',json={'starts_at':stamp});self.assertEqual(r.status_code,200,r.text);self.assertIsNotNone(r.json()['matches'][0]['scheduled_at'])
+        self.assertEqual((await b.post(base+'/entries/'+tb['id']+'/refresh-roster')).status_code,409)
 
     async def test_neutral_practice_queue_pair_ready_and_cancel(self):
         a,ua=await self.client("QueueA");b,ub=await self.client("QueueB");c,uc=await self.client("QueueC")

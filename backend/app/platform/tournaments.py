@@ -3,9 +3,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 import math
-from fastapi import APIRouter, HTTPException
+import random
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_, and_
 from .auth import DB, Reader, Writer
 from .models import Tournament, TournamentMatch, TournamentReport, Entry, Team, User, Membership, now
 from app import demo
@@ -20,15 +21,32 @@ class Create(BaseModel):
     platform: Platform
     description: str=Field(default="",max_length=500)
     starts_at: datetime
-    capacity: Literal[2,4,8]
+    capacity: Literal[2,4,8,16]
     best_of: Literal[1,3,5]
+    rules:str=Field(default="",max_length=4000)
+    registration_deadline:datetime|None=None
+    publish:bool=True
 
-    @field_validator("starts_at")
+    @field_validator("starts_at","registration_deadline")
     @classmethod
     def timezone_required(cls,v):
-        if v.tzinfo is None or v.utcoffset() is None:raise ValueError("Укажите часовой пояс")
+        if v is not None and (v.tzinfo is None or v.utcoffset() is None):raise ValueError("Укажите часовой пояс")
         return v
 
+
+class Registration(BaseModel):
+    closed:bool
+
+class Seed(BaseModel):
+    team_ids:list[str]|None=Field(default=None,max_length=16)
+
+class RoundSchedule(BaseModel):
+    starts_at:datetime
+    @field_validator("starts_at")
+    @classmethod
+    def aware(cls,v):
+        if v.tzinfo is None or v.utcoffset() is None:raise ValueError("Укажите часовой пояс")
+        return v
 
 class Enter(BaseModel):
     team_id: str
@@ -113,38 +131,107 @@ async def render(db: DB,t: Tournament):
     def side(id):return {"id":id,"name":names[id]} if id else None
     return {"id":t.id,"name":t.name,"platform":t.platform,"description":t.description,
             "organizer_id":t.organizer_id,"status":t.status,"starts_at":t.starts_at,
-            "capacity":t.capacity,"best_of":t.best_of,"demo_mode":t.demo_mode,
+            "capacity":t.capacity,"best_of":t.best_of,"demo_mode":t.demo_mode,"rules":t.rules,"registration_deadline":t.registration_deadline,
+            "registration_closed":t.status!="registration" or now()>=(t.registration_deadline or t.starts_at),"seed_order":t.seed_order or [],
             "admitted_count":sum(e.status=="admitted" for e,_ in entries),
             "entries":[{"id":team.id,"name":team.name,"status":e.status,
                          "roster_count": len(e.roster_snapshot) if t.status!="registration" and e.roster_snapshot else len(await roster(db,team.id))}
                          for e,team in entries],
             "matches":[{"id":m.id,"round":m.round_number,"slot":m.slot,"team_a":side(m.team_a_id),
                         "team_b":side(m.team_b_id),"score_a":m.score_a,"score_b":m.score_b,
-                        "winner_id":m.winner_id,"report_state":report_state(m,reports_by_match.get(m.id,[])),
+                        "winner_id":m.winner_id,"scheduled_at":m.scheduled_at,"report_state":report_state(m,reports_by_match.get(m.id,[])),
                         "reported_team_ids":[r.team_id for r in reports_by_match.get(m.id,[])]} for m in matches]}
 
 
 @router.get("")
-async def list_tournaments(db: DB):
-    rows=(await db.scalars(select(Tournament).order_by(Tournament.starts_at.desc()).limit(50))).all()
+async def list_tournaments(db:DB,platform:Platform|None=None,status:Literal["registration","closed","active","completed"]|None=None,capacity:int|None=Query(None,ge=2,le=16),limit:int=Query(50,ge=1,le=100),offset:int=Query(0,ge=0,le=5000)):
+    stmt=select(Tournament).where(Tournament.status!="draft")
+    if platform:stmt=stmt.where(Tournament.platform==platform)
+    if status=="registration":stmt=stmt.where(Tournament.status=="registration",func.coalesce(Tournament.registration_deadline,Tournament.starts_at)>now())
+    elif status=="closed":stmt=stmt.where(or_(Tournament.status=="closed",and_(Tournament.status=="registration",func.coalesce(Tournament.registration_deadline,Tournament.starts_at)<=now())))
+    elif status:stmt=stmt.where(Tournament.status==status)
+    if capacity:stmt=stmt.where(Tournament.capacity==capacity)
+    rows=(await db.scalars(stmt.order_by(Tournament.starts_at.desc(),Tournament.id).offset(offset).limit(limit))).all()
     return [await render(db,t) for t in rows]
 
+@router.get("/mine")
+async def own_events(db:DB,user:Reader):
+    participating=select(Entry.tournament_id).join(Membership,Membership.team_id==Entry.team_id).where(Membership.user_id==user.id)
+    rows=(await db.scalars(select(Tournament).where(or_(Tournament.organizer_id==user.id,and_(Tournament.status!="draft",Tournament.id.in_(participating)))).order_by(Tournament.starts_at.desc()).limit(100))).all()
+    return [await render(db,t) for t in rows]
 
 @router.get("/{id}")
-async def detail(id: str,db: DB):
-    return await render(db,await find(db,id))
+async def detail(id:str,db:DB):
+    t=await find(db,id)
+    if t.status=="draft":raise HTTPException(404,"Турнир не найден")
+    return await render(db,t)
 
+
+def validated_event(body:Create,demonstration:bool):
+    start=int(body.starts_at.timestamp());deadline=int(body.registration_deadline.timestamp()) if body.registration_deadline else None
+    if start<=now():raise HTTPException(422,"Выберите будущее время")
+    if deadline and (deadline<=now() or deadline>start):raise HTTPException(422,"Регистрация должна закончиться перед стартом")
+    if not demonstration and body.capacity<4:raise HTTPException(422,"Для обычного турнира требуется не менее четырёх команд (20 игроков)")
+    if len(body.name.strip())<3:raise HTTPException(422,"Название слишком короткое")
+    return {"name":body.name.strip(),"platform":body.platform,"description":body.description,"starts_at":start,"capacity":body.capacity,"best_of":body.best_of,"rules":body.rules,"registration_deadline":deadline}
 
 @router.post("",status_code=201)
-async def create(body: Create,db: DB,user: Writer):
-    start=int(body.starts_at.timestamp())
-    if start<=now():raise HTTPException(422,"Выберите будущее время")
-    t=Tournament(name=body.name.strip(),platform=body.platform,description=body.description,
-                 starts_at=start,capacity=body.capacity,best_of=body.best_of,organizer_id=user.id,demo_mode=demo.enabled())
-    if len(t.name)<3:raise HTTPException(422,"Название слишком короткое")
-    db.add(t)
-    await db.commit()
-    return await render(db,t)
+async def create(body:Create,db:DB,user:Writer):
+    demonstration=demo.enabled();values=validated_event(body,demonstration)
+    t=Tournament(**values,organizer_id=user.id,demo_mode=demonstration,status="registration" if body.publish else "draft")
+    db.add(t);await db.commit();return await render(db,t)
+
+@router.patch("/{id}/draft")
+async def edit_draft(id:str,body:Create,db:DB,user:Writer):
+    t=await organizer(db,id,user)
+    if t.status!="draft":raise HTTPException(409,"Опубликованный регламент нельзя менять как черновик")
+    for k,v in validated_event(body,t.demo_mode).items():setattr(t,k,v)
+    await db.commit();return await render(db,t)
+
+@router.post("/{id}/publish")
+async def publish(id:str,db:DB,user:Writer):
+    t=await organizer(db,id,user)
+    if t.status!="draft":raise HTTPException(409,"Турнир уже опубликован")
+    if t.starts_at<=now() or (t.registration_deadline and t.registration_deadline<=now()):raise HTTPException(422,"Обновите даты черновика")
+    if not t.demo_mode and t.capacity<4:raise HTTPException(422,"Нужно минимум 20 участников")
+    t.status="registration";await db.commit();return await render(db,t)
+
+@router.patch("/{id}/registration")
+async def registration_state(id:str,body:Registration,db:DB,user:Writer):
+    t=await organizer(db,id,user)
+    if t.status not in ("registration","closed"):raise HTTPException(409,"Регистрация недоступна")
+    if not body.closed and now()>=(t.registration_deadline or t.starts_at):raise HTTPException(409,"Срок регистрации истёк")
+    t.status="closed" if body.closed else "registration";await db.commit();return await render(db,t)
+
+@router.post("/{id}/seed")
+async def seed(id:str,body:Seed,db:DB,user:Writer):
+    t=await organizer(db,id,user)
+    if t.status not in ("registration","closed"):raise HTTPException(409,"Жеребьёвка доступна до начала игр")
+    ids=list((await db.scalars(select(Entry.team_id).where(Entry.tournament_id==t.id,Entry.status=="admitted"))).all())
+    if len(ids)!=t.capacity:raise HTTPException(409,"Допустите все команды перед жеребьёвкой")
+    if body.team_ids is None:random.SystemRandom().shuffle(ids)
+    else:
+        if len(body.team_ids)!=len(ids) or set(body.team_ids)!=set(ids):raise HTTPException(422,"Укажите каждую допущенную команду один раз")
+        ids=body.team_ids
+    t.seed_order=ids;await db.commit();return await render(db,t)
+
+@router.get("/{id}/entries/{team_id}/review")
+async def review_entry(id:str,team_id:str,db:DB,user:Reader):
+    t=await find(db,id);team=await db.get(Team,team_id)
+    if not team or (t.organizer_id!=user.id and team.captain_id!=user.id):raise HTTPException(403,"Заявку рассматривает капитан или организатор")
+    entry=await db.get(Entry,(id,team_id))
+    if not entry:raise HTTPException(404,"Заявка не найдена")
+    return {"team_id":team_id,"name":team.name,"status":entry.status,"roster":entry.roster_snapshot or [],"current_roster":await roster(db,team_id),"decision_note":entry.decision_note}
+
+@router.post("/{id}/entries/{team_id}/refresh-roster")
+async def refresh_roster(id:str,team_id:str,db:DB,user:Writer):
+    t=await find(db,id,True);team=await db.scalar(select(Team).where(Team.id==team_id).with_for_update())
+    if not team or (t.organizer_id!=user.id and team.captain_id!=user.id):raise HTTPException(403,"Состав обновляет капитан или организатор")
+    if t.status not in ("registration","closed"):raise HTTPException(409,"Состав уже зафиксирован для сетки")
+    e=await db.get(Entry,(id,team_id))
+    if not e or e.status not in ("pending","admitted"):raise HTTPException(409,"Заявка неактивна")
+    members=await roster(db,team.id);check_roster(t,members);await check_overlap(db,t,team.id,members)
+    e.roster_snapshot=members;await db.commit();return await render(db,t)
 
 
 @router.post("/{id}/entries",status_code=201)
@@ -154,7 +241,7 @@ async def enter(id: str,body: Enter,db: DB,user: Writer):
     old=await db.get(Entry,(t.id,team.id))
     if old and old.status in ("pending","admitted"):
         return await render(db,t)
-    if t.status!="registration" or t.starts_at<=now():
+    if t.status!="registration" or (t.registration_deadline or t.starts_at)<=now():
         raise HTTPException(409,"Регистрация закрыта")
     if team.platform!=t.platform:
         raise HTTPException(422,"Команда на другом сервере")
@@ -184,7 +271,7 @@ async def decide(id: str,team_id: str,body: Decision,db: DB,user: Writer):
         raise HTTPException(404,"Заявка не найдена")
     desired="admitted" if body.approve else "rejected"
     if entry.status==desired:return await render(db,t)
-    if t.status!="registration" or entry.status not in ("pending","admitted"):
+    if t.status not in ("registration","closed") or entry.status not in ("pending","admitted"):
         raise HTTPException(409,"Заявка больше не рассматривается")
     team=await db.scalar(select(Team).where(Team.id==team_id).with_for_update())
     if body.approve:
@@ -195,7 +282,9 @@ async def decide(id: str,team_id: str,body: Decision,db: DB,user: Writer):
         check_roster(t,members)
         await check_overlap(db,t,team_id,members)
         entry.roster_snapshot=members
+    if not body.approve and not body.note.strip():raise HTTPException(422,"Укажите причину отказа")
     entry.status=desired
+    t.seed_order=[]
     entry.decision_note=body.note.strip()
     alert(db,team.captain_id,f"Заявка на {t.name}: {'допущена' if body.approve else 'отклонена'}"+(f" — {body.note}" if body.note else ""),"#tournaments")
     await db.commit()
@@ -208,11 +297,12 @@ async def withdraw(id: str,team_id: str,db: DB,user: Writer):
     await captain(db,team_id,user)
     entry=await db.get(Entry,(t.id,team_id))
     if not entry:raise HTTPException(404,"Заявка не найдена")
-    if t.status!="registration":
+    if t.status not in ("registration","closed"):
         raise HTTPException(409,"Турнир уже начался")
     if entry.status not in ("pending","admitted","withdrawn"):
         raise HTTPException(409,"Заявка больше не активна")
     entry.status="withdrawn"
+    t.seed_order=[]
     await db.commit()
     return await render(db,t)
 
@@ -220,11 +310,15 @@ async def withdraw(id: str,team_id: str,db: DB,user: Writer):
 @router.post("/{id}/start")
 async def start(id: str,db: DB,user: Writer):
     t=await organizer(db,id,user)
-    if t.status!="registration":raise HTTPException(409,"Турнир уже запущен")
+    if t.status not in ("registration","closed"):raise HTTPException(409,"Турнир уже запущен")
+    if not t.demo_mode and t.capacity<4:raise HTTPException(409,"Для обычного турнира необходимо минимум 20 участников")
     entries=(await db.scalars(select(Entry).where(Entry.tournament_id==t.id,Entry.status=="admitted").
                             order_by(Entry.created_at,Entry.team_id))).all()
     if len(entries)!=t.capacity:raise HTTPException(409,"Необходимо допустить все команды")
     teams=[e.team_id for e in entries]
+    if t.seed_order:
+        if len(t.seed_order)!=len(teams) or set(t.seed_order)!=set(teams):raise HTTPException(409,"Жеребьёвка устарела")
+        teams=list(t.seed_order)
     # Serialize against roster mutations and take the actual snapshot used for this bracket.
     await db.execute(select(Team).where(Team.id.in_(teams)).order_by(Team.id).with_for_update())
     seen=set()
@@ -244,6 +338,21 @@ async def start(id: str,db: DB,user: Writer):
     t.status="active"
     await db.commit()
     return await render(db,t)
+
+
+@router.patch("/{id}/rounds/{round_number}/schedule")
+async def schedule_round(id:str,round_number:int,body:RoundSchedule,db:DB,user:Writer):
+    t=await organizer(db,id,user)
+    if t.status!="active":raise HTTPException(409,"Сначала сформируйте сетку")
+    stamp=int(body.starts_at.timestamp())
+    if stamp<max(t.starts_at,now()):raise HTTPException(422,"Укажите будущее время после начала турнира")
+    matches=(await db.scalars(select(TournamentMatch).where(TournamentMatch.tournament_id==t.id,TournamentMatch.round_number==round_number))).all()
+    if not matches or any(m.winner_id for m in matches):raise HTTPException(409,"Раунд не найден или уже сыгран")
+    prior=await db.scalar(select(func.max(TournamentMatch.scheduled_at)).where(TournamentMatch.tournament_id==t.id,TournamentMatch.round_number<round_number))
+    later=await db.scalar(select(func.min(TournamentMatch.scheduled_at)).where(TournamentMatch.tournament_id==t.id,TournamentMatch.round_number>round_number))
+    if (prior is not None and stamp<=prior) or (later is not None and stamp>=later):raise HTTPException(422,"Нарушена последовательность раундов")
+    for m in matches:m.scheduled_at=stamp
+    await db.commit();return await render(db,t)
 
 
 async def find_match(db: DB,t: Tournament,match_id: str,lock: bool=False):
@@ -274,6 +383,7 @@ async def reports(id: str,match_id: str,db: DB,user: Reader):
 async def captain_report(id: str,match_id: str,body: CaptainReport,db: DB,user: Writer):
     t=await find(db,id,True)
     m=await find_match(db,t,match_id,True)
+    if not t.demo_mode and now()<(m.scheduled_at or t.starts_at):raise HTTPException(409,"Матч ещё не начался")
     if body.team_id not in (m.team_a_id,m.team_b_id):
         raise HTTPException(403,"Команда не участвует в этом матче")
     await captain(db,body.team_id,user)
@@ -301,6 +411,7 @@ async def score(id: str,match_id: str,body: Score,db: DB,user: Writer):
         raise HTTPException(409,"Счёт уже зафиксирован")
     if t.status!="active" or not m.team_a_id or not m.team_b_id:
         raise HTTPException(409,"Матч ещё не готов")
+    if not t.demo_mode and now()<(m.scheduled_at or t.starts_at):raise HTTPException(409,"Матч ещё не начался")
     if not valid_score(t.best_of,body.score_a,body.score_b):
         raise HTTPException(422,f"Некорректный счёт BO{t.best_of}")
     rows=await get_reports(db,m.id)

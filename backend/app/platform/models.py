@@ -187,6 +187,9 @@ class Tournament(Base):
     best_of: Mapped[int]
     status: Mapped[str] = mapped_column(String(16), default="registration")
     demo_mode: Mapped[bool] = mapped_column(Boolean, default=False, server_default=true())
+    rules: Mapped[str] = mapped_column(Text,default="",server_default="")
+    registration_deadline: Mapped[int|None] = mapped_column(nullable=True)
+    seed_order: Mapped[list] = mapped_column(JSON,default=list,server_default="[]")
     created_at: Mapped[int] = mapped_column(default=now)
 
 
@@ -215,6 +218,7 @@ class TournamentMatch(Base):
     decision_note: Mapped[str] = mapped_column(Text, default="", server_default="")
     decided_by: Mapped[str | None] = mapped_column(ForeignKey("scrim_users.id",name="fk_tournament_decided_by"), nullable=True)
     decided_at: Mapped[int | None] = mapped_column(nullable=True)
+    scheduled_at: Mapped[int|None] = mapped_column(nullable=True)
 
 
 class TournamentReport(Base):
