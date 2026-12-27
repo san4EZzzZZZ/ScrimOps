@@ -12,7 +12,7 @@ type AuthValues={email:string;password:string;handle?:string;confirm?:string};
 export function AuthPage({signup,auth}:{signup:boolean;auth:AuthState}) {
   const [show,setShow]=useState(false);const a=useAction();
   const {register,handleSubmit,formState:{errors}}=useForm<AuthValues>({resolver:zodResolver(signup?signupSchema:loginSchema) as never});
-  const submit=handleSubmit(async(v)=>{const ok=await a.run(()=>signup?auth.register(v.email,v.handle!,v.password):auth.login(v.email,v.password));if(ok)window.location.hash='#account'});
+  const submit=handleSubmit(async(v)=>{const ok=await a.run(()=>signup?auth.register(v.email,v.handle!,v.password):auth.login(v.email,v.password));if(ok)window.location.hash='#home'});
   if(auth.user)return <div className={s.auth}><h1>Вы уже вошли</h1><a className={s.btn} href="#account">Мой аккаунт</a></div>;
   return <section className={s.auth}>
     <h1>{signup?'Регистрация в ScrimOps':'Вход в ScrimOps'}</h1><p>{signup?'Создай аккаунт, чтобы собрать команду и начать тренироваться.':'Войди, чтобы продолжить с того же места.'}</p>
@@ -22,6 +22,7 @@ export function AuthPage({signup,auth}:{signup:boolean;auth:AuthState}) {
       <Field label="Электронная почта"><input {...register('email')} type="email" autoComplete="email" placeholder="name@example.com"/>{errors.email&&<small role="alert">{errors.email.message}</small>}</Field>
       <div className={s.field}><label htmlFor="auth-password">Пароль</label><div className={s.passwordControl}><input id="auth-password" className={s.control} {...register('password')} type={show?'text':'password'} autoComplete={signup?'new-password':'current-password'} placeholder="Введи пароль"/><button type="button" aria-label={show?'Скрыть пароль':'Показать пароль'} aria-pressed={show} onClick={()=>setShow(v=>!v)} className={s.passwordToggle}><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/>{show&&<path d="m4 4 16 16"/>}</svg></button></div>{errors.password&&<small role="alert">{errors.password.message}</small>}</div>
       {signup&&<Field label="Повторите пароль"><input {...register('confirm')} type={show?'text':'password'} autoComplete="new-password" placeholder="Повтори пароль"/>{errors.confirm&&<small role="alert">{errors.confirm.message}</small>}</Field>}
+      {!signup&&<a className={s.link} href="#reset">Забыли пароль?</a>}
       <button className={s.btn+' '+s.full} disabled={a.busy}>{a.busy?'Проверяем…':signup?'Создать аккаунт':'Войти'}</button>
       <a className={s.link} href={signup?'#login':'#signup'}>{signup?'Уже есть аккаунт? Войти':'Создать аккаунт'}</a>
     </form>
@@ -34,7 +35,7 @@ export function AccountPage({auth}:{auth:AuthState}) {
   return <><Hero crumb="Аккаунт" title={u.handle} description={u.email} action={<button className={s.secondary} disabled={a.busy} onClick={async()=>{if(await a.run(auth.logout))window.location.hash='#profile'}}>Выйти</button>}/>
     <Message error={a.error} success={a.success}/>
     <div className={s.teamsGrid}>
-      {[['Игровые профили','#game-accounts','Сохранённые Riot ID без ложной отметки владения.'],['Моя анкета','#my-listing','Опубликуй позицию, ранг и доступность.'],['Мои команды','#my-teams','Создай состав или проверь участников.'],['Приглашения','#invitations','Входящие и отправленные приглашения.'],['Заявки','#applications','Мои заявки и решения капитанов.'],['Мои тренировки','#training','Личные цели и заметки по матчам.'],['Тренерская команды','#team-training','Командные задачи и сроки.'],['Уведомления','#notifications','Изменения расписания и состава.']].map(([title,href,description])=><section className={s.panel} key={href}><h2>{title}</h2><p className={s.note}>{description}</p><a className={s.link} href={href}>Открыть →</a></section>)}
+      {[['Игровые профили','#game-accounts','Сохранённые Riot ID без ложной отметки владения.'],['Моя анкета','#my-listing','Опубликуй позицию, ранг и доступность.'],['Рабочая главная','#home','Ближайшие события и личные игры.'],['Календарь','#calendar','Расписание твоих команд.'],['Мои команды','#my-teams','Создай состав или проверь участников.'],['Приглашения','#invitations','Входящие и отправленные приглашения.'],['Заявки','#applications','Мои заявки и решения капитанов.'],['Мои тренировки','#training','Личные цели и заметки по матчам.'],['Тренерская команды','#team-training','Командные задачи и сроки.'],['Уведомления','#notifications','Изменения расписания и состава.']].map(([title,href,description])=><section className={s.panel} key={href}><h2>{title}</h2><p className={s.note}>{description}</p><a className={s.link} href={href}>Открыть →</a></section>)}
     </div>
     {u.is_admin&&<section className={s.section}><h2>Оператор платформы</h2><a className={s.link} href="#disputes">Рассмотреть споры →</a></section>}
     <section className={s.section}><h2>Безопасность</h2><button className={s.secondary} onClick={()=>setPasswordForm(v=>!v)}>{passwordForm?'Закрыть':'Изменить пароль'}</button>

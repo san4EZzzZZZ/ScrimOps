@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 import httpx
 from app import demo
-from app.lol import PLATFORMS, riot_get
+from app.lol import PLATFORMS, riot_get, read_cached_profile
 from .auth import DB, Reader, Writer
 from .teams import Platform
 from .models import GameLink
@@ -39,6 +39,25 @@ def render(link:GameLink):
 async def list_links(db:DB,user:Reader):
     rows=(await db.scalars(select(GameLink).where(GameLink.user_id==user.id).order_by(GameLink.created_at.desc()).limit(30))).all()
     return [render(link) for link in rows]
+
+
+@router.get("/latest-match")
+async def latest_match(db:DB,user:Reader):
+    """Use only already-saved profiles and existing local cache; never call Riot on the dashboard."""
+    links=(await db.scalars(select(GameLink).where(GameLink.user_id==user.id).order_by(GameLink.created_at.desc()).limit(5))).all()
+    candidates=[]
+    for link in links:
+        if demo.enabled():
+            try:profile=demo.profile(link.game_name,link.tag_line,link.platform,1)
+            except HTTPException:continue
+        else:
+            profile=await read_cached_profile(link.game_name,link.tag_line,link.platform,10)
+        if not profile:continue
+        for m in profile.get("matches",[]) or []:
+            if not isinstance(m,dict) or not isinstance(m.get("started_at"),int):continue
+            candidates.append({"link":render(link),"source":"demo" if demo.enabled() else "cache","updated_at":profile.get("updated_at"),
+              "match":{k:m.get(k) for k in ("id","champion","champion_id","win","kills","deaths","assists","cs","duration_seconds","queue_id","started_at","role")}})
+    return max(candidates,key=lambda x:x["match"]["started_at"]) if candidates else None
 
 
 @router.post("",status_code=201)

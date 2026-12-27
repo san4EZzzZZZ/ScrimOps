@@ -27,7 +27,7 @@ def signup(p,handle):
     p.get_by_label('Пароль',exact=True).fill(password)
     p.get_by_label('Повторите пароль',exact=True).fill(password)
     p.get_by_role('button',name='Создать аккаунт').click()
-    expect(p.get_by_role('heading',name=handle,exact=True)).to_be_visible(timeout=12000)
+    expect(p.get_by_role('heading',name=f'Привет, {handle}!',exact=True)).to_be_visible(timeout=12000)
 def create_team(p,name,position):
     goto(p,'#my-teams')
     p.get_by_role('button',name='Создать команду',exact=True).first.click()
@@ -44,6 +44,7 @@ with sync_playwright() as pw:
     ctx_a,a,err_a=page_for(br,1440,900)
     goto(a,'#login');expect(a.get_by_role('heading',name='Вход в ScrimOps')).to_be_visible();pic(a,'desktop-login')
     a.get_by_role('button',name='Показать пароль').click();expect(a.get_by_label('Пароль',exact=True)).to_have_attribute('type','text');a.get_by_role('button',name='Скрыть пароль').click();expect(a.get_by_label('Пароль',exact=True)).to_have_attribute('type','password')
+    a.get_by_role('link',name='Забыли пароль?').click();expect(a.get_by_role('heading',name='Восстановление пароля')).to_be_visible();expect(a.get_by_text('Восстановление по почте пока не настроено.',exact=False)).to_be_visible();goto(a,'#new-password');expect(a.get_by_text('Ссылка недействительна или устарела.')).to_be_visible();goto(a,'#not-real');expect(a.get_by_role('heading',name='Страница не найдена')).to_be_visible()
     signup(a,'Atlas'+suffix);create_team(a,'Night Howl '+suffix,'TOP')
     ctx_b,b,err_b=page_for(br,390,844)
     goto(b,'#login');expect(b.get_by_role('heading',name='Вход в ScrimOps')).to_be_visible();width(b,390);pic(b,'mobile-login')
@@ -160,6 +161,9 @@ with sync_playwright() as pw:
         goto(a,'#profile');expect(a.get_by_role('heading',name='Raven#RU1')).to_be_visible();width(a,vw)
     a.set_viewport_size({'width':1920,'height':1080});goto(a,'#profile');expect(a.locator('#riot-id')).to_be_visible();width(a,1920);pic(a,'desktop-home-1920')
     a.set_viewport_size({'width':320,'height':720});expect(a.locator('#riot-id')).to_be_visible();width(a,320);pic(a,'mobile-home-320')
+    a.set_viewport_size({'width':1440,'height':900});goto(a,'#home');expect(a.get_by_role('heading',name='Твои игры')).to_be_visible();expect(a.get_by_role('article').filter(has_text='Raven#RU1')).to_be_visible();expect(a.get_by_role('heading',name='Последний матч')).to_be_visible();pic(a,'desktop-dashboard');width(a,1440)
+    goto(a,'#calendar');expect(a.get_by_role('heading',name='Календарь команды')).to_be_visible();expect(a.get_by_role('button',name='Предыдущая неделя')).to_be_visible();a.get_by_role('button',name='Следующая неделя').click();a.get_by_role('button',name='Сегодня').click();a.get_by_label('Время встреч').select_option('Europe/Moscow');a.get_by_role('button',name='Неделя',exact=True).click();expect(a.get_by_text('Свободно',exact=True).first).to_be_visible();a.get_by_role('button',name='Список').click();width(a,1440);pic(a,'desktop-calendar')
+    b.set_viewport_size({'width':390,'height':844});goto(b,'#home');expect(b.get_by_role('heading',name='Твои игры')).to_be_visible();width(b,390);pic(b,'mobile-dashboard');goto(b,'#calendar');expect(b.get_by_role('heading',name='Календарь команды')).to_be_visible();width(b,390);pic(b,'mobile-calendar')
     print('All browser flows passed; errors',err_a,err_b)
     assert not err_a and not err_b
     br.close()

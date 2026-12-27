@@ -1,0 +1,41 @@
+# Подготовка заявки Riot Developer Portal (черновик)
+
+Не отправлено. Это заготовка для заполнения после входа владельца в свой аккаунт. Не вставляйте секретный ключ в описание заявки, репозиторий или фронтенд.
+
+## Product name
+
+ScrimOps
+
+## Product description (English draft)
+
+ScrimOps is an academic information-system project for League of Legends, focused on post-match learning and team organization. Players can search a public player profile by Riot ID and region, inspect match history, review supported public match timelines, and create personal training notes. Registered ScrimOps users can publish recruitment listings, organize team rosters, schedule scrims and participate in learning-oriented tournament brackets.
+
+The analytics module aggregates a bounded sample of Ranked Solo/Duo matches. It presents observed champion, role and final-item statistics with sample sizes and clear uncertainty labels. Historical and demonstration data are distinguished from current live data. The planned extension will group observations by patch and selectively process timelines for start items and build sequences, with transparent coverage. It is not a real-time competitive-assistance tool, does not expose hidden players, and does not create an alternate player skill rating/MMR/ELO. It is independent of Riot Games and does not claim endorsement or ownership verification.
+
+A small private prototype has been developed using FastAPI, PostgreSQL and React. The demonstration uses fictional game data so the core user flow is reproducible without a Riot API key. Real Riot lookups are performed server-side only; keys are stored in the runtime environment, with caching, deduplication, bounded collection and handling of API rate limits. A production key is requested for this single product before a public launch. Application will be updated for any future RSO or other separately approved API use.
+
+## Requested API access
+
+- Account-V1: resolve Riot ID to PUUID; exact supported routing as documented.
+- Summoner-V4 and League-V4: public profile and official rank data, sample ranked accounts.
+- Match-V5 (public match IDs, match details and timeline): player history and post-game statistics.
+- Data Dragon: public patch-specific assets and static game information, no secret required.
+- Do not request private match, Tournament API or RSO in this first application unless prepared to meet their additional requirements. Scrim/tournament scheduling can work locally without automatic Riot lobby creation; saved Riot references are not proof of account ownership.
+
+## Evidence to attach
+
+- Source: https://github.com/san4EZzzZZZ/ScrimOps/tree/dot/mvp (baseline) and the validated extension branch when ready.
+- Desktop and mobile screenshots; ideally a short recording walking through real UI flows in the demonstration environment.
+- Public prototype URL: **not yet deployed**. Supply the actual accessible URL after a separate deployment decision; never invent one. If a reviewed prototype behind access controls is accepted, provide their requested review method, not account passwords.
+- Privacy policy / data handling, user-facing Riot disclaimer, deletion contact, and support contact: prepare before submission. Actual contacts must be supplied/approved by the owner; do not make up an institutional affiliation or professor's name.
+- Describe realistic traffic and bounds: one worker in the pilot, 15,000 daily worker request limit per configured region, 10,000 unique background matches in a rolling 30-day window, seed queue capped for new additions at 5,000. Interactive UI and worker currently use separate request budgets; shared rate limiter must be implemented and verified before public launch.
+
+## Key handling and launch checklist
+
+1. Owner signs into Developer Portal themselves in a permitted secure session; no password or key in chat. Read actual available product types and form fields.
+2. Personal/development key can be used for private testing only under Riot rules. Public use requires the approved production key for this product. Approval and quota are Riot decisions.
+3. Prepare the actual prototype, evidence and accurate information. Show completed application to the owner before submission if it is sending a new statement or commitments on their behalf. Submit only when separately authorized.
+4. Store `RIOT_API_KEY` only on the authorized host in an untracked `.env`, or in a secret manager. Keep `.env.example` blank. Do not copy key into logs, screenshots, GitHub Issues or chat. `GAME_PROVIDER=riot` enables the real path. Use HTTPS for actual requests.
+5. Test with minimal authorized server-side requests and inspect status without displaying token. Observe rate limit headers and 429 `Retry-After`. Verify real data, real latency, privacy handling and error states. Rotate if exposed; public code remains independent of secret.
+
+Official reading: [Developer Portal](https://developer.riotgames.com/docs/portal), [LoL developer policy and API guide](https://developer.riotgames.com/docs/lol), [Developer Portal Overview](https://support-developer.riotgames.com/hc/en-us/articles/22698431229203-Developer-Portal-Overview), [General policies](https://developer.riotgames.com/policies/general), [FAQ](https://developer.riotgames.com/docs/faqs).

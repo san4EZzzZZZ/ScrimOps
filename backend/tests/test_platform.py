@@ -382,6 +382,54 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         await cap.patch(root+f"/members/{mu['id']}/role",json={"role":"member"})
         self.assertEqual((await manager.post(root+"/invitations",json={"user_id":ou["id"],"position":"JUNGLE"})).status_code,403)
 
+    async def test_dashboard_latest_match_is_saved_profile_only_no_riot(self):
+        from app.platform import game_accounts
+        from unittest.mock import AsyncMock
+        a,ua=await self.client("DashDemo")
+        b,ub=await self.client("DashOther")
+        with patch.dict(os.environ,{"GAME_PROVIDER":"demo"}),patch.object(game_accounts,"riot_get",new_callable=AsyncMock) as live:
+            self.assertIsNone((await a.get('/api/v1/game-accounts/latest-match')).json())
+            r=await a.post('/api/v1/game-accounts',json={"game_name":"Raven","tag_line":"RU1","platform":"ru","lookup":True})
+            self.assertEqual(r.status_code,201,r.text)
+            result=(await a.get('/api/v1/game-accounts/latest-match')).json()
+            self.assertEqual(result['source'],'demo');self.assertEqual(result['match']['champion'],'Ahri')
+            self.assertIsNone((await b.get('/api/v1/game-accounts/latest-match')).json())
+            live.assert_not_awaited()
+        with patch.dict(os.environ,{"GAME_PROVIDER":"riot"}),patch.object(game_accounts,"read_cached_profile",new_callable=AsyncMock) as cache,patch.object(game_accounts,"riot_get",new_callable=AsyncMock) as live:
+            cache.return_value=None
+            self.assertIsNone((await a.get('/api/v1/game-accounts/latest-match')).json())
+            live.assert_not_awaited();cache.assert_awaited_once()
+
+    async def test_password_reset_hashed_one_use_and_session_revocation(self):
+        from app.platform import reset_mail
+        from app.platform.models import PasswordReset
+        from unittest.mock import Mock
+        client,user=await self.client("RecoveryDemo")
+        anonymous=httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test",headers=MARKER)
+        self.clients.append(anonymous)
+        cfg=reset_mail.MailConfig("smtp.example.test",587,"","","no-reply@example.test","https://example.test",False)
+        deliver=Mock()
+        with patch.object(reset_mail,"config",return_value=None):
+            self.assertEqual((await anonymous.post('/api/v1/auth/reset/request',json={'email':'nobody@example.test'})).status_code,503)
+        with patch.object(reset_mail,"config",return_value=cfg),patch.object(reset_mail,"send_reset",deliver):
+            one=await anonymous.post('/api/v1/auth/reset/request',json={'email':'RecoveryDemo@example.test'})
+            unknown=await anonymous.post('/api/v1/auth/reset/request',json={'email':'unknown@example.test'})
+            self.assertEqual(one.status_code,200);self.assertEqual(one.json(),unknown.json())
+            self.assertEqual(deliver.call_count,1)
+            token=deliver.call_args.args[2]
+            self.assertNotIn(token,one.text)
+            async with self.sessions.begin() as db:
+                stored=await db.get(PasswordReset,user['id']);self.assertEqual(stored.token_hash,auth._hash_token(token));self.assertNotEqual(stored.token_hash,token)
+            body={'token':token,'new_password':'new-test-password-123'}
+            if self.admin:
+                outcomes=await asyncio.gather(*[anonymous.post('/api/v1/auth/reset/confirm',json=body) for _ in range(2)])
+                self.assertEqual(sorted(r.status_code for r in outcomes),[200,400])
+            else:
+                self.assertEqual((await anonymous.post('/api/v1/auth/reset/confirm',json=body)).status_code,200)
+                self.assertEqual((await anonymous.post('/api/v1/auth/reset/confirm',json=body)).status_code,400)
+            self.assertEqual((await client.get('/api/v1/auth/me')).status_code,401)
+            self.assertEqual((await anonymous.post('/api/v1/auth/login',json={'email':'RecoveryDemo@example.test','password':'new-test-password-123'})).status_code,200)
+
     async def test_password_change_revokes_other_sessions(self):
         c,u=await self.client("SecurityA")
         other=httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test",headers=MARKER)

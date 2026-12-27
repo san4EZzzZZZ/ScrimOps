@@ -109,7 +109,7 @@ function ProfileView({profile,games,assets,loading,onRefresh,onNewSearch,history
     {tab==='roles'&&<section className={profileStyles.section}><h2>Распределение по ролям</h2><table className={profileStyles.breakdown}><thead><tr><th>Роль</th><th>Матчи</th><th>Победы</th><th>Винрейт</th></tr></thead><tbody>{roleCount.map(([r,count])=>{const roleWins=games.filter(g=>g.role===r&&g.win).length;return <tr key={r}><td>{roleNames[r]||r}</td><td>{count}</td><td>{roleWins}</td><td>{pct(roleWins,count)}%</td></tr>})}</tbody></table></section>}
   </main></SiteFrame>;
 }
-function getView(){const hash=window.location.hash.slice(1);return hash==='tiers'||isPlatformView(hash)?hash:'profile'}
+function getView(){const hash=window.location.hash.slice(1).split('?')[0];if(!hash)return 'profile';return hash==='profile'||hash==='tiers'||isPlatformView(hash)?hash:'not-found'}
 function App(){const auth=useAuth();const [profile,setProfile]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(false),[filter,setFilter]=useState('all'),[view,setView]=useState(getView);
  useEffect(() => {
    function syncView() {
@@ -135,7 +135,8 @@ function App(){const auth=useAuth();const [profile,setProfile]=useState(null),[e
  const historyName=profile?.game_name, historyTag=profile?.tag_line, historyPlatform=profile?.platform;
  useEffect(()=>{if(!historyName || !historyTag || !historyPlatform){setHistory([]);setHistoryStatus('');return}const controller=new AbortController();setHistory([]);async function load(){try{while(!controller.signal.aborted){setHistoryStatus('Загружаем историю матчей…');const res=await fetch(`/api/v1/lol/players/${encodeURIComponent(historyName)}/${encodeURIComponent(historyTag)}/history?platform=${encodeURIComponent(historyPlatform)}`,{method:'POST',signal:controller.signal});if(res.status===429){const seconds=Math.min(120,Math.max(1,Number(res.headers.get('Retry-After'))||30));setHistoryStatus(`Лимит Riot API: продолжим через ${seconds} сек.`);await new Promise((resolve,reject)=>{const timer=setTimeout(resolve,seconds*1000);controller.signal.addEventListener('abort',()=>{clearTimeout(timer);reject(new DOMException('Aborted','AbortError'))},{once:true})});continue}const data=await res.json();if(!res.ok)throw new Error(data.detail || 'Ошибка загрузки истории');setHistory(data.matches);if(data.complete){setHistoryStatus('История загружена');return}}}catch(e){if(e.name!=='AbortError')setHistoryStatus(`Ошибка: ${e.message}`)}}load();return ()=>controller.abort()},[historyName,historyTag,historyPlatform,historyRetry]);
  let games=[...new Map([...(profile?.matches || []),...history].map(m=>[m.id,m])).values()].sort((a,b)=>n(b.started_at)-n(a.started_at));
- if (isPlatformView(view)) return <React.Suspense fallback={<SiteFrame accountName={auth.user?.handle}><main className={platformStyles.content}><Empty>Загрузка раздела…</Empty></main></SiteFrame>}><PlatformApp view={view} auth={auth} assets={assets}/></React.Suspense>;
+ const effectiveView=!window.location.hash&&auth.user&&!profile?'home':view;
+ if (isPlatformView(effectiveView)) return <React.Suspense fallback={<SiteFrame accountName={auth.user?.handle}><main className={platformStyles.content}><Empty>Загрузка раздела…</Empty></main></SiteFrame>}><PlatformApp view={effectiveView} auth={auth} assets={assets}/></React.Suspense>;
  if (view === 'tiers') {
    return <SiteFrame accountName={auth.user?.handle} active="tiers"><main className={platformStyles.content}><TierList assets={assets}/></main></SiteFrame>;
  }

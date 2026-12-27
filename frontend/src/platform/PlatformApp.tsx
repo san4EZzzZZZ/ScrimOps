@@ -10,6 +10,9 @@ import { TeamTrainingPage } from './TeamTrainingPage';
 import { DisputesPage } from './DisputesPage';
 import { BuildsPage,type BuildAssets } from './BuildsPage';
 import { Empty } from './components';
+import { DashboardPage,CalendarPage } from './DashboardPages';
+import { InfoPage } from './InfoPages';
+import { RecoveryPage } from './RecoveryPages';
 import s from './platform.module.css';
 
 import type { PlatformView } from './routes';
@@ -17,11 +20,15 @@ export function PlatformApp({view,auth,assets}:{view:PlatformView;auth:AuthState
   const user=auth.user;
   let content;
   if(auth.loading)content=<Empty>Загрузка…</Empty>;
+  else if(['not-found','riot-help','about','games'].includes(view))content=<InfoPage view={view}/>;
+  else if(view==='reset'||view==='new-password')content=<RecoveryPage key={view} reset={view==='new-password'}/>;
   else if(view==='login'||view==='signup')content=<AuthPage key={view} signup={view==='signup'} auth={auth}/>;
   else if(view==='players'||view==='teams')content=<CatalogPage key={view} kind={view} user={user}/>;
   else if(view==='tournaments')content=<TournamentsPage user={user}/>;
   else if(view==='builds')content=<BuildsPage assets={assets}/>;
   else if(!user)content=<NeedLogin title={view==='scrims'?'Скримы':'Войди в ScrimOps'}/>;
+  else if(view==='home')content=<DashboardPage user={user}/>;
+  else if(view==='calendar')content=<CalendarPage user={user}/>;
   else if(view==='account')content=<AccountPage auth={auth}/>;
   else if(view==='my-listing')content=<ListingPage user={user}/>;
   else if(view==='my-teams')content=<MyTeamsPage user={user}/>;

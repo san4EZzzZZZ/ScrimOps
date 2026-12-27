@@ -37,6 +37,13 @@ class Session(Base):
     expires_at: Mapped[int]
 
 
+class PasswordReset(Base):
+    __tablename__ = "scrim_password_resets"
+    user_id: Mapped[str] = mapped_column(ForeignKey("scrim_users.id", ondelete="CASCADE"), primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    expires_at: Mapped[int]
+
+
 class Listing(Base):
     __tablename__ = "scrim_player_listings"
     user_id: Mapped[str] = mapped_column(ForeignKey("scrim_users.id", ondelete="CASCADE"), primary_key=True)

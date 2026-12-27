@@ -5,11 +5,12 @@ from collections import defaultdict, deque
 from hashlib import sha256
 from hmac import compare_digest
 import os
+import logging
 import re
 import secrets
 import time
 from typing import Annotated
-from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Cookie, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field, field_validator
 from pwdlib import PasswordHash
 from sqlalchemy import select, delete
@@ -17,7 +18,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 from .db import get_db
-from .models import User, Session, now
+from .models import User, Session, PasswordReset, now
+from . import reset_mail
+
+log=logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Аккаунт"])
 DB = Annotated[AsyncSession, Depends(get_db)]
@@ -188,5 +192,60 @@ async def change_password(body:ChangePassword,response:Response,db:DB,user:Write
     if body.current_password==body.new_password:
         raise HTTPException(422,"Новый пароль должен отличаться от текущего")
     locked.password_hash=await run_in_threadpool(hasher.hash,body.new_password)
+    await db.execute(delete(PasswordReset).where(PasswordReset.user_id==locked.id))
     await db.execute(delete(Session).where(Session.user_id==locked.id))
     return await create_session(db,locked,response)
+
+
+class RequestReset(BaseModel):
+    email:str=Field(min_length=5,max_length=254)
+
+class ConfirmReset(BaseModel):
+    token:str=Field(min_length=32,max_length=160)
+    new_password:str=Field(min_length=10,max_length=128)
+
+@router.get("/reset/status")
+async def reset_status():
+    return {"available":reset_mail.config() is not None}
+
+def _deliver_reset(cfg,email,token):
+    try:reset_mail.send_reset(cfg,email,token)
+    except Exception:
+        log.warning("Password recovery message could not be delivered")
+
+@router.post("/reset/request",dependencies=[Depends(_request_marker)])
+async def request_reset(body:RequestReset,request:Request,db:DB,background:BackgroundTasks):
+    email=body.email.strip().casefold()
+    _limit("reset-ip:"+(request.client.host if request.client else "unknown"),10)
+    _limit("reset-account:"+_hash_token(email),3)
+    cfg=reset_mail.config()
+    if not cfg:raise HTTPException(503,"Восстановление пароля пока не настроено. Обратитесь к администратору сервиса.")
+    user=await db.scalar(select(User).where(User.email==email).with_for_update())
+    if user:
+        token=secrets.token_urlsafe(32)
+        reset=await db.get(PasswordReset,user.id)
+        if reset:
+            reset.token_hash=_hash_token(token);reset.expires_at=now()+1800
+        else:db.add(PasswordReset(user_id=user.id,token_hash=_hash_token(token),expires_at=now()+1800))
+        await db.commit()
+        # Delivery occurs after the response, so SMTP latency does not directly reveal existence.
+        background.add_task(_deliver_reset,cfg,email,token)
+    return {"ok":True}
+
+@router.post("/reset/confirm",dependencies=[Depends(_request_marker)])
+async def confirm_reset(body:ConfirmReset,request:Request,response:Response,db:DB):
+    _limit("reset-confirm:"+(request.client.host if request.client else "unknown"),20)
+    token_hash=_hash_token(body.token)
+    user_id=await db.scalar(select(PasswordReset.user_id).where(PasswordReset.token_hash==token_hash))
+    if not user_id:raise HTTPException(400,"Ссылка недействительна или устарела")
+    # Always lock user before token to serialize password changes and reset issuance.
+    locked=await db.scalar(select(User).where(User.id==user_id).with_for_update())
+    reset=await db.get(PasswordReset,user_id,populate_existing=True)
+    if not locked or not reset or reset.expires_at<=now() or not compare_digest(reset.token_hash,token_hash):
+        raise HTTPException(400,"Ссылка недействительна или устарела")
+    locked.password_hash=await run_in_threadpool(hasher.hash,body.new_password)
+    await db.delete(reset)
+    await db.execute(delete(Session).where(Session.user_id==user_id))
+    await db.commit()
+    response.delete_cookie(COOKIE,path="/",httponly=True,samesite="lax",secure=os.getenv("COOKIE_SECURE","0")=="1")
+    return {"ok":True}
