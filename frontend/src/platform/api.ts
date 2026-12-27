@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useRef } from 'react';
 
 export type Account = { id: string; handle: string; email: string; csrf: string };
 export type PublicUser = { id: string; handle: string };
@@ -15,6 +15,7 @@ type TeamName = { id: string; name: string };
 export type Scrim = {
   id: string; team_a: TeamName; team_b: TeamName; status: string; best_of: number;
   starts_at: number; duration_minutes: number; proposed_by: string; version: number; score_a: number | null; score_b: number | null;
+  reschedule: { team_id: string; starts_at: number; duration_minutes: number } | null;
   reports: { team_id: string; wins_a: number; wins_b: number; note: string }[];
   proposals: { version: number; team_id: string; starts_at: number; duration_minutes: number }[];
 };
@@ -54,9 +55,12 @@ export function useData<T>(path:string|null, initial:T, pollMs=0) {
   const [loading,setLoading]=useState(Boolean(path));
   const [error,setError]=useState('');
   const [version,refresh]=useState(0);
+  const previousPath=useRef<string|null>(null);
   useEffect(()=>{
-    if(!path){setLoading(false);return;}
-    const c=new AbortController();setLoading(true);setError('');
+    if(!path){previousPath.current=null;setLoading(false);return;}
+    const c=new AbortController();
+    if(previousPath.current!==path){previousPath.current=path;setLoading(true);}
+    setError('');
     let inFlight=false;
     const load=async()=>{if(inFlight||c.signal.aborted)return;inFlight=true;
       try{const value=await api<T>(path,{signal:c.signal});if(!c.signal.aborted){setData(value);setError('')}}

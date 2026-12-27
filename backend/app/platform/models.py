@@ -165,3 +165,25 @@ class TournamentMatch(Base):
     score_a: Mapped[int | None] = mapped_column(nullable=True)
     score_b: Mapped[int | None] = mapped_column(nullable=True)
     winner_id: Mapped[str | None] = mapped_column(ForeignKey("scrim_teams.id"), nullable=True)
+
+
+class Application(Base):
+    __tablename__ = "scrim_applications"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    team_id: Mapped[str] = mapped_column(ForeignKey("scrim_teams.id"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("scrim_users.id"), index=True)
+    position: Mapped[str] = mapped_column(String(12))
+    note: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    created_at: Mapped[int] = mapped_column(default=now)
+    expires_at: Mapped[int]
+
+
+class ScrimShift(Base):
+    """Pending reschedule; active booking remains on Scrim.until acceptance."""
+    __tablename__ = "scrim_pending_shifts"
+    scrim_id: Mapped[str] = mapped_column(ForeignKey("scrim_series.id"), primary_key=True)
+    team_id: Mapped[str] = mapped_column(ForeignKey("scrim_teams.id"))
+    starts_at: Mapped[int]
+    duration_minutes: Mapped[int]
+    created_at: Mapped[int] = mapped_column(default=now)

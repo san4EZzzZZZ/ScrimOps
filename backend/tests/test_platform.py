@@ -173,3 +173,46 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
             r=await cb.post(path+"/reports",json={"team_id":b["id"],"expected_version":r.json()["version"],"wins_for":2,"wins_against":1})
             self.assertEqual(r.status_code,200,r.text);self.assertEqual(r.json()["status"],"disputed")
             self.assertIsNone(r.json()["score_a"]);self.assertEqual(len(r.json()["reports"]),2)
+
+    async def test_application_approval_and_membership_management(self):
+        cap,cu=await self.client("Captain");other,ou=await self.client("Recruit")
+        team=await self.team(cap,"Demo recruits")
+        path=f"/api/v1/teams/{team['id']}"
+        r=await other.post(path+"/applications",json={"position":"MIDDLE","note":"Хочу тренироваться"})
+        self.assertEqual(r.status_code,201,r.text);app_id=r.json()["id"]
+        self.assertEqual((await other.post("/api/v1/applications/"+app_id+"/answer",json={"accept":True})).status_code,403)
+        r=await cap.post("/api/v1/applications/"+app_id+"/answer",json={"accept":True})
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertEqual((await cap.get(path)).json()["roster"][1]["user"]["id"],ou["id"])
+        self.assertEqual((await cap.delete(path+"/members/"+cu["id"])).status_code,409)
+        self.assertEqual((await other.post(path+"/leave")).status_code,200)
+        self.assertIn("MIDDLE",(await cap.get(path)).json()["open_positions"])
+        r=await other.post(path+"/applications",json={"position":"MIDDLE"})
+        self.assertEqual(r.status_code,201,r.text)
+        await cap.post("/api/v1/applications/"+r.json()["id"]+"/answer",json={"accept":True})
+        r=await cap.delete(path+"/members/"+ou["id"])
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertIn("MIDDLE",r.json()["open_positions"])
+
+    async def test_reschedule_keeps_old_booking_until_confirmation(self):
+        ca,_=await self.client("ShiftA");cb,_=await self.client("ShiftB");cc,_=await self.client("ShiftC")
+        a,b,c=await self.team(ca,"Shift one"),await self.team(cb,"Shift two"),await self.team(cc,"Shift three")
+        body={"team_id":a["id"],"opponent_id":b["id"],"starts_at":self.future,"duration_minutes":60,"best_of":1}
+        r=await ca.post("/api/v1/scrims",json=body);s=r.json();path=f"/api/v1/scrims/{s['id']}"
+        s=(await cb.post(path+"/reply",json={"team_id":b["id"],"expected_version":1,"action":"accept"})).json();old=s["starts_at"]
+        later=(datetime.fromisoformat(self.future)+timedelta(hours=3)).isoformat()
+        r=await ca.post(path+"/counter",json={"team_id":a["id"],"expected_version":s["version"],"starts_at":later,"duration_minutes":60})
+        self.assertEqual(r.status_code,200,r.text);s=r.json()
+        self.assertEqual(s["starts_at"],old);self.assertIsNotNone(s["reschedule"])
+        overlap=(await ca.post("/api/v1/scrims",json={**body,"opponent_id":c["id"]})).json()
+        r=await cc.post(f"/api/v1/scrims/{overlap['id']}/reply",json={"team_id":c["id"],"expected_version":1,"action":"accept"})
+        self.assertEqual(r.status_code,409)
+        r=await cb.post(path+"/reply",json={"team_id":b["id"],"expected_version":s["version"],"action":"decline"})
+        self.assertEqual(r.status_code,200,r.text);s=r.json()
+        self.assertEqual(s["starts_at"],old);self.assertIsNone(s["reschedule"])
+        s=(await ca.post(path+"/counter",json={"team_id":a["id"],"expected_version":s["version"],"starts_at":later,"duration_minutes":60})).json()
+        r=await cb.post(path+"/reply",json={"team_id":b["id"],"expected_version":s["version"],"action":"accept"})
+        self.assertEqual(r.status_code,200,r.text);self.assertEqual(r.json()["starts_at"],old+3*3600)
+        self.assertIsNone(r.json()["reschedule"])
+        r=await cc.post(f"/api/v1/scrims/{overlap['id']}/reply",json={"team_id":c["id"],"expected_version":1,"action":"accept"})
+        self.assertEqual(r.status_code,200,r.text)

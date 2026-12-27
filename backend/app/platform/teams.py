@@ -242,3 +242,98 @@ async def read_notice(notification_id: str, db: DB, user: Writer):
     n.read = True
     await db.commit()
     return {"ok": True}
+
+
+class ApplicationInput(BaseModel):
+    position: Position
+    note: str = Field(default="", max_length=500)
+
+
+from .models import Application
+
+
+async def application_json(db: DB, item: Application) -> dict:
+    team = await db.get(Team, item.team_id)
+    applicant = await db.get(User, item.user_id)
+    status = "expired" if item.status == "pending" and item.expires_at <= now() else item.status
+    return {"id":item.id,"team_id":team.id,"team_name":team.name,"user":user_public(applicant),
+            "position":item.position,"note":item.note,"status":status,"expires_at":item.expires_at}
+
+
+@router.post("/teams/{team_id}/applications", status_code=201)
+async def apply_to_team(team_id: str, body: ApplicationInput, db: DB, user: Writer):
+    team = await get_team(db, team_id, lock=True)
+    if await db.get(Membership,(team.id,user.id)):
+        raise HTTPException(409,"Вы уже в составе")
+    if await db.scalar(select(Membership).where(Membership.team_id==team.id,Membership.position==body.position)):
+        raise HTTPException(409,"Позиция занята")
+    previous=await db.scalar(select(Application).where(Application.team_id==team.id,
+        Application.user_id==user.id,Application.position==body.position,
+        Application.status=="pending",Application.expires_at>now()))
+    if previous:
+        return await application_json(db,previous)
+    item=Application(team_id=team.id,user_id=user.id,position=body.position,note=body.note,expires_at=now()+7*86400)
+    db.add(item)
+    alert(db,team.captain_id,f"{user.display_name} подал заявку в {team.name}","#applications")
+    await db.commit()
+    return await application_json(db,item)
+
+
+@router.get("/applications")
+async def applications(db: DB,user: Reader):
+    stmt=select(Application).join(Team,Team.id==Application.team_id).where(
+        (Application.user_id==user.id)|(Team.captain_id==user.id))
+    rows=(await db.scalars(stmt.order_by(Application.created_at.desc()).limit(100))).all()
+    return [await application_json(db,item) for item in rows]
+
+
+@router.post("/applications/{application_id}/answer")
+async def answer_application(application_id: str, body: AnswerInput, db: DB,user: Writer):
+    item=await db.scalar(select(Application).where(Application.id==application_id).with_for_update())
+    if not item:
+        raise HTTPException(404,"Заявка не найдена")
+    team=await captain(db,item.team_id,user,lock=True)
+    desired="accepted" if body.accept else "declined"
+    if item.status==desired:
+        return await application_json(db,item)
+    if item.status!="pending" or item.expires_at<=now():
+        raise HTTPException(409,"Заявка больше не действует")
+    if body.accept:
+        if await db.get(Membership,(team.id,item.user_id)) or await db.scalar(select(Membership).where(
+            Membership.team_id==team.id,Membership.position==item.position)):
+            raise HTTPException(409,"Позиция уже занята или игрок в составе")
+        db.add(Membership(team_id=team.id,user_id=item.user_id,position=item.position,role="member"))
+    item.status=desired
+    alert(db,item.user_id,f"Заявка в {team.name}: {'принята' if body.accept else 'отклонена'}","#applications")
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409,"Позиция уже занята") from None
+    return await application_json(db,item)
+
+
+@router.delete("/teams/{team_id}/members/{member_id}")
+async def remove_member(team_id: str,member_id: str,db: DB,user: Writer):
+    team=await captain(db,team_id,user,lock=True)
+    if member_id==team.captain_id:
+        raise HTTPException(409,"Капитана нельзя исключить из собственной команды")
+    member=await db.get(Membership,(team.id,member_id))
+    if member is None:raise HTTPException(404,"Участник не найден")
+    await db.delete(member)
+    alert(db,member_id,f"Вы больше не в составе {team.name}","#my-teams")
+    await db.commit()
+    return await team_json(db,team)
+
+
+@router.post("/teams/{team_id}/leave")
+async def leave_team(team_id: str,db: DB,user: Writer):
+    team=await get_team(db,team_id,lock=True)
+    if team.captain_id==user.id:
+        raise HTTPException(409,"Капитан не может покинуть команду без передачи прав")
+    member=await db.get(Membership,(team.id,user.id))
+    if not member:raise HTTPException(404,"Вы не состоите в этой команде")
+    await db.delete(member)
+    alert(db,team.captain_id,f"{user.display_name} покинул состав {team.name}","#my-teams")
+    await db.commit()
+    return {"ok":True}

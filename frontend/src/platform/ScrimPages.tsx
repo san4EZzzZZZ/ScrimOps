@@ -19,12 +19,15 @@ function ScrimDetail({scrim,user,mine,onUpdate}:{scrim:Scrim;user:Account;mine:T
   return <section className={s.panel+' '+s.section}>
     <div className={s.formTitle}><h2>{scrim.team_a.name} · {scrim.team_b.name}</h2><Status value={scrim.status}/></div><Message error={a.error} success={a.success}/>
     <dl className={s.meta}><div><dt>Дата и время</dt><dd>{dateLabel(scrim.starts_at)}</dd></div><div><dt>Серия</dt><dd>BO{scrim.best_of}</dd></div><div><dt>Длительность</dt><dd>{scrim.duration_minutes} мин</dd></div></dl>
+    {scrim.reschedule&&<div className={s.success}><strong>Перенос на согласовании</strong><p>Предложено: {dateLabel(scrim.reschedule.starts_at)} · {scrim.reschedule.duration_minutes} мин. Прежняя бронь остаётся в силе до согласия.</p></div>}
     {scrim.score_a!=null&&<h2>{scrim.score_a} : {scrim.score_b}</h2>}
     {scrim.proposals.length>1&&<details><summary>История предложений ({scrim.proposals.length})</summary>{scrim.proposals.map(p=><p className={s.note} key={p.version}>{p.team_id===scrim.team_a.id?scrim.team_a.name:scrim.team_b.name}: {dateLabel(p.starts_at)}, {p.duration_minutes} мин.</p>)}</details>}
     {scrim.reports.length>0&&<div className={s.section}><h2>Отчёты капитанов</h2>{scrim.reports.map(r=><p key={r.team_id} className={s.note}>{r.team_id===scrim.team_a.id?scrim.team_a.name:scrim.team_b.name}: {r.wins_a} : {r.wins_b}{r.note?' · '+r.note:''}</p>)}</div>}
     {scrim.status==='disputed'&&<p className={s.error}>Стороны указали разные результаты. Итог не засчитан; требуется ручное решение.</p>}
     {acting&&<div className={s.actions}>
       {pending&&replied&&<><button className={s.btn} disabled={a.busy} onClick={()=>send('/reply',{action:'accept'},'Встреча подтверждена')}>Подтвердить</button><button className={s.secondary} onClick={()=>setShowCounter(v=>!v)}>Другое время</button><button className={s.danger} disabled={a.busy} onClick={()=>send('/reply',{action:'decline'},'Предложение отклонено')}>Отклонить</button></>}
+      {scrim.status==='confirmed'&&Date.now()/1000<scrim.starts_at&&(!scrim.reschedule||scrim.reschedule.team_id!==myId)&&<button className={s.secondary} onClick={()=>setShowCounter(v=>!v)}>Предложить перенос</button>}
+      {scrim.status==='confirmed'&&scrim.reschedule&&scrim.reschedule.team_id!==myId&&<><button className={s.btn} disabled={a.busy} onClick={()=>send('/reply',{action:'accept'},'Перенос подтверждён')}>Принять перенос</button><button className={s.secondary} disabled={a.busy} onClick={()=>send('/reply',{action:'decline'},'Прежнее время сохранено')}>Отклонить перенос</button></>}
       {(pending&&!replied||scrim.status==='confirmed')&&<button className={s.danger} disabled={a.busy} onClick={()=>{if(window.confirm('Отменить встречу?'))void send('/reply',{action:'cancel'},'Встреча отменена')}}>Отменить</button>}
       {reportable&&<button className={s.btn} onClick={()=>setShowScore(v=>!v)}>Указать счёт</button>}
     </div>}
