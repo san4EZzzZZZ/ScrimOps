@@ -5,6 +5,7 @@ import symbol from './assets/scrimops-mark.svg';
 import league from './assets/league-mark.svg';
 import wordmark from './assets/scrimops-wordmark.svg';
 import styles from './guest.module.css';
+import { useData } from '../platform/api';
 
 type Props = {
   children?: ReactNode;
@@ -73,6 +74,8 @@ function MoreNav({accountName,active}:{accountName?:string;active?:string}) {
 }
 
 export function AppHeader({ accountName, active }: { accountName?: string; active?: string }) {
+  const unread=useData<{count:number}>(accountName?'/notifications/unread-count':null,{count:0},15000);
+  useEffect(()=>{const refresh=()=>unread.refresh();window.addEventListener('scrimops-notice-change',refresh);return()=>window.removeEventListener('scrimops-notice-change',refresh)},[accountName]);
   return (
     <header className={styles.header}>
       <a className={styles.homeLink} href="/" aria-label="ScrimOps — главная">
@@ -99,6 +102,7 @@ export function AppHeader({ accountName, active }: { accountName?: string; activ
         {accountName ? <>
           <a href="#notifications" className={styles.noticeLink} aria-label="Уведомления">
             <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="M5 17h14l-2-3V9a5 5 0 0 0-10 0v5l-2 3M10 21h4"/></svg>
+            {unread.data.count>0&&<span className={styles.unreadDot} title={`${unread.data.count} новых уведомлений`} aria-label={`${unread.data.count} новых уведомлений`}/>}
           </a>
           <a href="#account" className={styles.accountProfile} title={accountName}><span>{accountName.slice(0,2).toUpperCase()}</span><b>{accountName}</b></a>
         </> : <><a href="#login" className={styles.loginAction}>Войти</a><a href="#signup" className={styles.registerAction}>Регистрация</a></>}

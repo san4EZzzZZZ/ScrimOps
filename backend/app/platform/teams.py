@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Literal
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select, func, or_
+from sqlalchemy import select, func, or_, update
 from sqlalchemy.exc import IntegrityError
 from .auth import DB, Reader, Writer, user_public
 from .models import User, Listing, Team, Membership, Invitation, Notification, now
@@ -288,11 +288,25 @@ async def withdraw_invitation(invite_id:str,db:DB,user:Writer):
     return await invite_json(db,item)
 
 
+NOTICE_CATEGORIES={"team":("#invitations","#applications","#my-teams"),"scrim":("#scrims","#scrim-search","#calendar"),"tournament":("#tournaments",),"training":("#training","#team-training")}
+
 @router.get("/notifications")
-async def notifications(db: DB, user: Reader):
-    rows = (await db.scalars(select(Notification).where(Notification.user_id == user.id)
-                             .order_by(Notification.created_at.desc()).limit(100))).all()
-    return [{"id": n.id, "text": n.text, "target": n.target, "read": n.read, "created_at": n.created_at} for n in rows]
+async def notifications(db:DB,user:Reader,read:bool|None=None,category:Literal["team","scrim","tournament","training"]|None=None,limit:int=Query(100,ge=1,le=100),offset:int=Query(0,ge=0,le=5000)):
+    stmt=select(Notification).where(Notification.user_id==user.id)
+    if read is not None:stmt=stmt.where(Notification.read.is_(read))
+    if category:stmt=stmt.where(Notification.target.in_(NOTICE_CATEGORIES[category]))
+    rows=(await db.scalars(stmt.order_by(Notification.created_at.desc(),Notification.id).offset(offset).limit(limit))).all()
+    return [{"id":n.id,"text":n.text,"target":n.target,"read":n.read,"created_at":n.created_at,"category":next((k for k,v in NOTICE_CATEGORIES.items() if n.target in v),"general")} for n in rows]
+
+@router.get("/notifications/unread-count")
+async def unread_count(db:DB,user:Reader):
+    return {"count":await db.scalar(select(func.count()).select_from(Notification).where(Notification.user_id==user.id,Notification.read.is_(False)))}
+
+@router.post("/notifications/read-all")
+async def read_all_notices(db:DB,user:Writer):
+    result=await db.execute(update(Notification).where(Notification.user_id==user.id,Notification.read.is_(False)).values(read=True))
+    await db.commit()
+    return {"ok":True,"changed":result.rowcount}
 
 
 @router.post("/notifications/{notification_id}/read")

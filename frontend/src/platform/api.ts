@@ -23,7 +23,7 @@ export type Scrim = {
 export type Tournament = { id: string; name: string; platform: string; description: string; organizer_id: string; status: string; starts_at: number; capacity: number; best_of: number; demo_mode: boolean; admitted_count: number; entries: (TeamName & {status:string; roster_count:number})[]; matches: {
   id: string; round: number; slot: number; team_a: TeamName | null; team_b: TeamName | null; score_a: number | null; score_b: number | null; winner_id: string | null; report_state: string; reported_team_ids: string[];
 }[] };
-export type Notice = { id: string; text: string; target: string; read: boolean; created_at: number };
+export type Notice = { id: string; text: string; target: string; read: boolean; created_at: number; category?:string };
 
 export class ApiError extends Error { constructor(public status:number, message:string){ super(message); } }
 export async function api<T>(path: string, options: { method?: string; body?: unknown; csrf?: string; signal?: AbortSignal } = {}): Promise<T> {

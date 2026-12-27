@@ -61,8 +61,19 @@ export function ListingPage({user}:{user:Account}) {
     </form>}
   </>;
 }
+const noticeKinds:Record<string,string>={team:'События команды',scrim:'Скримы',tournament:'Турниры',training:'Тренировки',general:'Сервис'};
 export function NotificationsPage({user}:{user:Account}) {
-  const data=useData<Notice[]>('/notifications',[],10000);const a=useAction();
-  return <><Hero crumb="Аккаунт" title="Уведомления" description="Приглашения, расписание и события команд."/><Message error={data.error||a.error}/>
-  {data.loading?<Empty>Загрузка…</Empty>:data.data.length===0?<Empty>Пока нет уведомлений.</Empty>:data.data.map(n=><article className={s.notice+(n.read?' '+s.noticeRead:'')} key={n.id}><div><p>{n.text}</p><small>{dateLabel(n.created_at)}</small></div><div className={s.actions}><a className={s.link} href={n.target}>Открыть →</a>{!n.read&&<button className={s.secondary} disabled={a.busy} onClick={async()=>{if(await a.run(()=>api('/notifications/'+n.id+'/read',{method:'POST',csrf:user.csrf})))data.refresh()}}>Прочитано</button>}</div></article>)}</>;
+  const [filter,setFilter]=useState<'all'|'unread'|'read'>('all'),[category,setCategory]=useState(''),[page,setPage]=useState(0);
+  const params=new URLSearchParams({limit:'30',offset:String(page*30)});if(filter!=='all')params.set('read',String(filter==='read'));if(category)params.set('category',category);
+  const data=useData<Notice[]>('/notifications?'+params,[],10000);const count=useData<{count:number}>('/notifications/unread-count',{count:0},10000);const a=useAction();
+  const refresh=()=>{data.refresh();count.refresh();window.dispatchEvent(new Event('scrimops-notice-change'))};
+  async function mark(id:string){await a.run(()=>api('/notifications/'+id+'/read',{method:'POST',csrf:user.csrf}));refresh()}
+  async function all(){if(await a.run(()=>api('/notifications/read-all',{method:'POST',csrf:user.csrf}),'Все уведомления отмечены прочитанными')){setPage(0);refresh()}}
+  const safeTarget=(target:string)=>['#invitations','#applications','#my-teams','#scrims','#scrim-search','#calendar','#tournaments','#training','#team-training'].includes(target)?target:'#home';
+  return <><Hero crumb="Аккаунт" title="Уведомления" description="Приглашения, расписание и события команд." action={<button className={s.secondary} onClick={all} disabled={a.busy||count.data.count===0}>Прочитать все{count.data.count>0?` · ${count.data.count}`:''}</button>}/><Message error={data.error||count.error||a.error} success={a.success}/>
+  <div className={s.itemToolbar}><div className={s.filterTabs}>{([['all','Все'],['unread','Новые'],['read','Прочитанные']] as const).map(([v,l])=><button key={v} className={filter===v?s.btn:s.secondary} onClick={()=>{setFilter(v);setPage(0)}}>{l}</button>)}</div><Field label="Категория"><select value={category} onChange={e=>{setCategory(e.target.value);setPage(0)}}><option value="">Все события</option>{Object.entries(noticeKinds).filter(([v])=>v!=='general').map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></Field></div>
+  <p className={s.note}>Уведомления фиксируют событие на момент получения. Актуальный статус встречи, заявки или состава указан в соответствующем разделе.</p>
+  {data.loading?<Empty>Загрузка…</Empty>:data.data.length===0?<Empty>{filter==='unread'?'Все уведомления прочитаны.':filter==='read'?'Нет прочитанных уведомлений по этому фильтру.':'Пока нет уведомлений.'}</Empty>:data.data.map(n=><article className={s.notice+(n.read?' '+s.noticeRead:'')} key={n.id}><div><div className={s.actions}><span className={s.status} data-status={n.read?'cancelled':'confirmed'}>{n.read?'Прочитано':'Новое'}</span><small>{noticeKinds[n.category||'general']||'Сервис'}</small></div><p>{n.text}</p><small>{dateLabel(n.created_at)}</small></div><div className={s.actions}><a className={s.link} href={safeTarget(n.target)} onClick={async e=>{if(n.read)return;e.preventDefault();await mark(n.id);window.location.hash=safeTarget(n.target)}}>Открыть →</a>{!n.read&&<button className={s.secondary} disabled={a.busy} onClick={()=>mark(n.id)}>Прочитано</button>}</div></article>)}
+  <div className={s.pager}><button className={s.secondary} disabled={page===0} onClick={()=>setPage(v=>v-1)}>Назад</button><span>Страница {page+1}</span><button className={s.secondary} disabled={data.data.length<30||page>=166} onClick={()=>setPage(v=>v+1)}>Далее</button></div>
+  </>;
 }

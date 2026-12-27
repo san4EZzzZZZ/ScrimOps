@@ -382,6 +382,25 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         await cap.patch(root+f"/members/{mu['id']}/role",json={"role":"member"})
         self.assertEqual((await manager.post(root+"/invitations",json={"user_id":ou["id"],"position":"JUNGLE"})).status_code,403)
 
+    async def test_notification_filters_count_and_mark_all_private(self):
+        a,ua=await self.client("NoticeCaptain")
+        b,ub=await self.client("NoticePlayer")
+        team=await self.team(a,"Notice Team")
+        await a.post('/api/v1/teams/'+team['id']+'/invitations',json={'user_id':ub['id'],'position':'MIDDLE'})
+        self.assertEqual((await b.get('/api/v1/notifications/unread-count')).json()['count'],1)
+        n=(await b.get('/api/v1/notifications?read=false&category=team')).json()
+        self.assertEqual(len(n),1);self.assertEqual(n[0]['category'],'team')
+        self.assertEqual((await b.get('/api/v1/notifications?category=scrim')).json(),[])
+        self.assertEqual((await a.post('/api/v1/notifications/'+n[0]['id']+'/read')).status_code,404)
+        self.assertEqual((await b.post('/api/v1/notifications/read-all')).json()['changed'],1)
+        self.assertEqual((await b.get('/api/v1/notifications/unread-count')).json()['count'],0)
+        self.assertEqual(len((await b.get('/api/v1/notifications?read=true')).json()),1)
+        self.assertEqual((await b.get('/api/v1/notifications?read=false')).json(),[])
+        await b.post('/api/v1/teams/'+team['id']+'/applications',json={'position':'JUNGLE','note':'hi'})
+        self.assertEqual((await a.get('/api/v1/notifications/unread-count')).json()['count'],1)
+        self.assertEqual((await b.post('/api/v1/notifications/read-all')).json()['changed'],0)
+        self.assertEqual((await a.get('/api/v1/notifications/unread-count')).json()['count'],1)
+
     async def test_scrim_availability_slot_single_offer_and_permissions(self):
         a,ua=await self.client("SlotOwner")
         b,ub=await self.client("SlotGuest")

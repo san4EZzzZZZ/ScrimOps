@@ -682,3 +682,5 @@
 .moreMenu a:hover,.moreMenu a:focus-visible { background:#233041;color:#68e8ba; }
 
 @media(max-width:850px) { .moreMenu { left:auto;right:0; } .navigation { gap:clamp(10px,2vw,24px); } }
+
+.noticeLink { position:relative; }.unreadDot { position:absolute;right:0;top:0;width:8px;height:8px;border-radius:50%;background:#68e8ba;border:1px solid #0b0e15; }
