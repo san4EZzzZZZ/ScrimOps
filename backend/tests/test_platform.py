@@ -383,6 +383,25 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         await cap.patch(root+f"/members/{mu['id']}/role",json={"role":"member"})
         self.assertEqual((await manager.post(root+"/invitations",json={"user_id":ou["id"],"position":"JUNGLE"})).status_code,403)
 
+    async def test_personal_challenge_and_friendly_duel_unverified_private(self):
+        a,ua=await self.client("ChallengeA");b,ub=await self.client("ChallengeB");c,uc=await self.client("ChallengeOther")
+        with patch.dict(os.environ,{'GAME_PROVIDER':'demo'}):
+            la=(await a.post('/api/v1/game-accounts',json={'game_name':'Raven','tag_line':'RU1','platform':'ru','lookup':True})).json()
+            lb=(await b.post('/api/v1/game-accounts',json={'game_name':'Atlas','tag_line':'NH1','platform':'ru','lookup':True})).json()
+            base='/api/v1/challenges'
+            self.assertEqual((await b.post(base,json={'link_id':la['id'],'template_id':'farm','duration_days':3})).status_code,404)
+            r=await a.post(base,json={'link_id':la['id'],'template_id':'farm','duration_days':3});self.assertEqual(r.status_code,201,r.text);challenge=r.json();self.assertFalse(challenge['profile']['verified'])
+            self.assertEqual((await b.get(base)).json(),[]);self.assertEqual((await b.post(base+'/'+challenge['id']+'/check')).status_code,404)
+            checked=(await a.post(base+'/'+challenge['id']+'/check')).json();self.assertEqual(checked['status'],'completed');self.assertTrue(checked['demo']);self.assertGreaterEqual(checked['best_value'],180)
+            r=await a.post(base+'/duels/create',json={'link_id':la['id'],'template_id':'farm','duration_days':3,'opponent_handle':'ChallengeB'});self.assertEqual(r.status_code,201,r.text);d=r.json();path=base+'/duels/'+d['id'];self.assertEqual(d['status'],'pending')
+            self.assertEqual((await c.get(base+'/duels/list')).json(),[]);self.assertEqual((await c.post(path+'/check')).status_code,404)
+            self.assertEqual((await a.post(path+'/answer',json={'accept':True,'link_id':la['id']})).status_code,403)
+            self.assertEqual((await b.post(path+'/answer',json={'accept':True,'link_id':lb['id']})).json()['status'],'active')
+            result=(await b.post(path+'/check')).json();self.assertEqual(result['status'],'draw');self.assertEqual(result['a_best'],result['b_best']);self.assertTrue(result['demo'])
+            self.assertFalse(result['profile_b']['verified'])
+        from app.platform.challenges import best
+        self.assertIsNone(best([{'id':'too-old','started_at':1000,'queue_id':420,'duration_seconds':1800,'cs':500}],'cs',2000,3000))
+
     async def test_tournament_sixteen_team_bracket(self):
         from app.platform.models import Tournament,Team,Entry
         a,ua=await self.client("CupSixteen")

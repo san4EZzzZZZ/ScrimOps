@@ -325,3 +325,42 @@ class ScrimResolution(Base):
     score_b: Mapped[int]
     reason: Mapped[str] = mapped_column(Text)
     created_at: Mapped[int] = mapped_column(default=now)
+
+
+class PersonalChallenge(Base):
+    __tablename__="scrim_personal_challenges"
+    id: Mapped[str]=mapped_column(String(36),primary_key=True,default=uid)
+    user_id: Mapped[str]=mapped_column(ForeignKey("scrim_users.id",ondelete="CASCADE"),index=True)
+    link_id: Mapped[str|None]=mapped_column(ForeignKey("scrim_game_links.id",ondelete="SET NULL"),nullable=True)
+    profile: Mapped[dict]=mapped_column(JSON)
+    template_id: Mapped[str]=mapped_column(String(24))
+    starts_at: Mapped[int]
+    ends_at: Mapped[int]
+    demo_mode: Mapped[bool]=mapped_column(Boolean,default=False)
+    status: Mapped[str]=mapped_column(String(16),default="active")
+    best_value: Mapped[int|None]=mapped_column(nullable=True)
+    best_match_id: Mapped[str|None]=mapped_column(String(100),nullable=True)
+
+
+class FriendlyDuel(Base):
+    __tablename__="scrim_friendly_duels"
+    id: Mapped[str]=mapped_column(String(36),primary_key=True,default=uid)
+    inviter_id: Mapped[str]=mapped_column(ForeignKey("scrim_users.id"),index=True)
+    invitee_id: Mapped[str]=mapped_column(ForeignKey("scrim_users.id"),index=True)
+    link_a_id: Mapped[str|None]=mapped_column(ForeignKey("scrim_game_links.id",ondelete="SET NULL"),nullable=True)
+    link_b_id: Mapped[str|None]=mapped_column(ForeignKey("scrim_game_links.id",ondelete="SET NULL"),nullable=True)
+    profile_a: Mapped[dict]=mapped_column(JSON)
+    profile_b: Mapped[dict|None]=mapped_column(JSON,nullable=True)
+    template_id: Mapped[str]=mapped_column(String(24))
+    duration_days: Mapped[int]
+    created_at: Mapped[int]=mapped_column(default=now)
+    invite_expires_at: Mapped[int]
+    starts_at: Mapped[int|None]=mapped_column(nullable=True)
+    ends_at: Mapped[int|None]=mapped_column(nullable=True)
+    demo_mode: Mapped[bool]=mapped_column(Boolean,default=False)
+    status: Mapped[str]=mapped_column(String(16),default="pending")
+    a_best: Mapped[int|None]=mapped_column(nullable=True)
+    b_best: Mapped[int|None]=mapped_column(nullable=True)
+    a_match_id: Mapped[str|None]=mapped_column(String(100),nullable=True)
+    b_match_id: Mapped[str|None]=mapped_column(String(100),nullable=True)
+    winner_id: Mapped[str|None]=mapped_column(ForeignKey("scrim_users.id"),nullable=True)
