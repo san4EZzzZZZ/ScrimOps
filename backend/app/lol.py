@@ -393,6 +393,13 @@ async def player_suggestions(q: str = Query(min_length=2, max_length=64), platfo
 
 
 async def riot_get(client, host, path):
+    from app.riot_gate import wait_for_slot,record_retry,GateBusy,GateUnavailable,retry_seconds
+    try:
+        await wait_for_slot(SessionLocal)
+    except GateBusy as exc:
+        raise HTTPException(429,"Локальная очередь запросов Riot занята",headers={"Retry-After":str(exc.seconds)}) from None
+    except GateUnavailable:
+        raise HTTPException(503,"Контроль лимитов Riot недоступен; запрос не отправлен") from None
     try:
         response = await client.get(f"https://{host}.api.riotgames.com{path}")
     except httpx.RequestError:
@@ -402,8 +409,10 @@ async def riot_get(client, host, path):
     if response.status_code in (401, 403):
         raise HTTPException(502, "Riot API отклонил ключ: проверьте RIOT_API_KEY")
     if response.status_code == 429:
-        headers = {"Retry-After": response.headers["Retry-After"]} if "Retry-After" in response.headers else None
-        raise HTTPException(429, "Превышен лимит запросов Riot API", headers=headers)
+        seconds=retry_seconds(response.headers.get("Retry-After"))
+        try:await record_retry(SessionLocal,seconds)
+        except GateUnavailable:logger.warning("Could not persist Riot cooldown")
+        raise HTTPException(429,"Превышен лимит запросов Riot API",headers={"Retry-After":str(seconds)})
     if not response.is_success:
         raise HTTPException(502, "Riot API вернул ошибку")
     try:
@@ -625,19 +634,19 @@ async def match_timeline(match_id: str, platform: Platform=Platform.ru,
 @router.get("/champions/builds")
 async def champion_builds(champion: str=Query(min_length=1,max_length=40),
                           platform: Platform=Platform.ru,
-                          role: str=Query("ALL",pattern="^(ALL|TOP|JUNGLE|MIDDLE|BOTTOM|UTILITY)$"),patch:str=Query("auto",pattern=PATCH_PATTERN)):
-    from app.builds import summarize,unpack_archive
+                          role: str=Query("ALL",pattern="^(ALL|TOP|JUNGLE|MIDDLE|BOTTOM|UTILITY)$"),patch:str=Query("auto",pattern=PATCH_PATTERN),opponent:str=Query("",max_length=40)):
+    from app.builds import summarize,unpack_archive,matchup_timelines
     from app.purchase_features import aggregate_features,PARSER_VERSION
-    champion=champion.strip()
+    champion=champion.strip();opponent=opponent.strip()
     if not champion:raise HTTPException(422,"Укажите чемпиона")
     if demo.enabled():
         matches=demo.matches(demo.player("Raven","RU1")) if platform.value=="ru" else []
         selected,available=choose_patch((m.get("game_version") for m in matches),patch)
         matches=[m for m in matches if normalize_patch(m.get("game_version"))==selected]
         # Fictional timeline observations, explicitly separate from the final inventory.
-        features=[(m["id"],[{"champion":p.get("champion"),"role":p.get("role"),"win":p.get("win"),"starter":[1056,2003,2003],"completed":[6655,3020,4645,3157,3165],"skills":[1,3,2,1,1,4]} for p in m.get("participants",[])]) for m in matches]
-        return {"champion":champion,"platform":platform.value,"role":role,"source":"demo","patch":selected,"available_patches":available,
-                **summarize(matches,champion,role),"timeline":aggregate_features(features,champion,role)}
+        features=[(m["id"],[{"champion":p.get("champion"),"role":p.get("role"),"win":p.get("win"),"starter":[1056,2003,2003],"completed":[6655,3020,4645,3157,3165],"skills":[1,3,2,1,1,4]} for p in m.get("participants",[])]) for m in matches if m.get("queue_id")==420]
+        return {"champion":champion,"platform":platform.value,"role":role,"opponent":opponent,"source":"demo","patch":selected,"available_patches":available,
+                **summarize(matches,champion,role,opponent),"timeline":aggregate_features(matchup_timelines(matches,features,champion,role,opponent),champion,role)}
     params={"p":platform.value,"champion":champion,"role":role,
             "since":int((datetime.now(timezone.utc).timestamp()-30*86400)*1000)}
     try:
@@ -688,10 +697,11 @@ async def champion_builds(champion: str=Query(min_length=1,max_length=40),
             extracted=await session.execute(text("""SELECT match_id,features FROM collector_timeline_features WHERE platform=:p AND patch=:patch AND started_at>=:since AND parser_version=:version
                 AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(features)='array' THEN features ELSE '[]'::jsonb END) v WHERE lower(v->>'champion')=lower(:champion) AND (:role='ALL' OR v->>'role'=:role))
                 ORDER BY started_at DESC LIMIT 1000"""),{**params,"version":PARSER_VERSION})
-            timeline_stats=aggregate_features([(row[0],row[1]) for row in extracted],champion,role)
+            all_matches=[m for m in archive_matches if m]+matches
+            timeline_stats=aggregate_features(matchup_timelines(all_matches,[(row[0],row[1]) for row in extracted],champion,role,opponent),champion,role)
         # Prefer full archived payloads; then fill from cache and history. De-duplicate by match ID.
-        return {"champion":champion,"platform":platform.value,"role":role,"source":"stored_matches","patch":selected,"available_patches":available,
-                **summarize([m for m in archive_matches if m]+matches,champion,role),"timeline":timeline_stats}
+        return {"champion":champion,"platform":platform.value,"role":role,"opponent":opponent,"source":"stored_matches","patch":selected,"available_patches":available,
+                **summarize(all_matches,champion,role,opponent),"timeline":timeline_stats}
     except (SQLAlchemyError,OSError):
         logger.exception("Не удалось получить наборы предметов")
         raise HTTPException(503,"Статистика сборок недоступна: проверьте базу") from None

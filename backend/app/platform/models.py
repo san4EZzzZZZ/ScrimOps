@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from uuid import uuid4
-from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, UniqueConstraint, CheckConstraint, JSON, true, false
+from sqlalchemy import Boolean, ForeignKey, Float, Integer, String, Text, UniqueConstraint, CheckConstraint, JSON, true, false
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -231,6 +231,18 @@ class TournamentReport(Base):
     created_at: Mapped[int] = mapped_column(default=now)
 
 
+class TournamentMaterial(Base):
+    __tablename__="scrim_tournament_materials"
+    id: Mapped[str]=mapped_column(String(36),primary_key=True,default=uid)
+    match_id: Mapped[str]=mapped_column(ForeignKey("scrim_tournament_matches.id",ondelete="CASCADE"),index=True)
+    author_id: Mapped[str]=mapped_column(ForeignKey("scrim_users.id"))
+    team_id: Mapped[str|None]=mapped_column(ForeignKey("scrim_teams.id"),nullable=True)
+    kind: Mapped[str]=mapped_column(String(16))
+    note: Mapped[str]=mapped_column(Text)
+    url: Mapped[str]=mapped_column(String(500),default="")
+    created_at: Mapped[int]=mapped_column(default=now)
+
+
 class Application(Base):
     __tablename__ = "scrim_applications"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
@@ -398,3 +410,10 @@ class SupportTicket(Base):
     response: Mapped[str]=mapped_column(Text,default="")
     created_at: Mapped[int]=mapped_column(default=now)
     resolved_at: Mapped[int|None]=mapped_column(nullable=True)
+
+
+class RiotSharedGate(Base):
+    __tablename__="riot_shared_gate"
+    id: Mapped[int]=mapped_column(primary_key=True)
+    next_at: Mapped[float]=mapped_column(Float,nullable=False,default=0)
+    cooldown_until: Mapped[float]=mapped_column(Float,nullable=False,default=0)

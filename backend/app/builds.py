@@ -38,9 +38,42 @@ def rune_key(perks):
     return (primary["style"],secondary["style"],a,b,shards)
 
 
-def summarize(matches:list[dict],champion:str,role:str):
+ROLES={"TOP","JUNGLE","MIDDLE","BOTTOM","UTILITY"}
+
+
+def opposing_champion(player,participants):
+    """Only a unique enemy of the same official teamPosition; no guessed lane or side."""
+    team=player.get("team_id");role=player.get("role")
+    if team not in (100,200) or role not in ROLES:return None
+    eligible=[p for p in participants if isinstance(p,dict) and p.get("role")==role and p.get("team_id") in (100,200)]
+    allies=[p for p in eligible if p.get("team_id")==team]
+    enemies=[p for p in eligible if p.get("team_id")!=team]
+    if len(allies)!=1 or len(enemies)!=1:return None
+    value=enemies[0].get("champion")
+    return value if isinstance(value,str) and value else None
+
+
+def matchup_timelines(matches,features,champion,role,opponent):
+    """Filter only timelines with a corresponding stored match and validated opposing role."""
+    if not opponent:return features
+    observed=set();seen=set()
+    for match in matches:
+        if not isinstance(match,dict) or match.get("queue_id")!=420 or not isinstance(match.get("duration_seconds"),(int,float)) or match["duration_seconds"]<300:continue
+        mid=match.get("id")
+        if not mid or mid in seen:continue
+        seen.add(mid)
+        participants=match.get("participants") or []
+        for p in participants:
+            if not isinstance(p,dict) or str(p.get("champion","")).casefold()!=champion.casefold():continue
+            if role!="ALL" and p.get("role")!=role:continue
+            enemy=opposing_champion(p,participants)
+            if enemy and enemy.casefold()==opponent.casefold():observed.add((match.get("id"),p.get("role")))
+    return [(mid,[f for f in fs if isinstance(f,dict) and (mid,f.get("role")) in observed]) for mid,fs in features if isinstance(fs,list)]
+
+
+def summarize(matches:list[dict],champion:str,role:str,opponent:str=""):
     """Deduplicate matches. Equipment, runes and spells use separate measured denominators."""
-    seen=set();items=defaultdict(lambda:[0,0]);sets=defaultdict(lambda:[0,0]);runes=defaultdict(lambda:[0,0]);spells=defaultdict(lambda:[0,0]);observations=0;rune_observations=0;spell_observations=0;sample_matches=set()
+    seen=set();items=defaultdict(lambda:[0,0]);sets=defaultdict(lambda:[0,0]);runes=defaultdict(lambda:[0,0]);spells=defaultdict(lambda:[0,0]);observations=0;rune_observations=0;spell_observations=0;sample_matches=set();matchups=defaultdict(lambda:[0,0]);selected_games=selected_wins=0
     for match in matches:
         if not isinstance(match,dict):continue
         match_id=match.get("id");duration=match.get("duration_seconds")
@@ -51,6 +84,11 @@ def summarize(matches:list[dict],champion:str,role:str):
             if role!="ALL" and p.get("role")!=role:continue
             if not isinstance(p.get("win"),bool):continue
             won=int(p["win"])
+            enemy=opposing_champion(p,match.get("participants",[]) or [])
+            if enemy:
+                matchups[enemy][0]+=1;matchups[enemy][1]+=won
+            if opponent and (not enemy or enemy.casefold()!=opponent.casefold()):continue
+            if enemy:selected_games+=1;selected_wins+=won
             if isinstance(p.get("items"),list):
                 equipment=tuple(sorted({v for v in p["items"][:6] if _positive_id(v)}))
                 if equipment:
@@ -65,7 +103,7 @@ def summarize(matches:list[dict],champion:str,role:str):
     def stats(count,wins,total):
         return {"games":count,"wins":wins,"win_rate":round(wins/count*100,1),"share":round(count/total*100,1)}
     def ranked(values,count):return sorted(values.items(),key=lambda kv:(-kv[1][0],kv[0]))[:count]
-    return {"matches_analyzed":len(sample_matches),"observations":observations,"rune_observations":rune_observations,"spell_observations":spell_observations,
+    return {"matchup_observations":selected_games,"matchup_win_rate":round(selected_wins/selected_games*100,1) if selected_games else None,"opponents":[{"champion":name,"games":v[0],"wins":v[1],"win_rate":round(v[1]/v[0]*100,1)} for name,v in ranked(matchups,30)],"matches_analyzed":len(sample_matches),"observations":observations,"rune_observations":rune_observations,"spell_observations":spell_observations,
         "items":[{"item_id":item,**stats(*v,observations)} for item,v in ranked(items,24)],
         "sets":[{"item_ids":list(key),**stats(*v,observations)} for key,v in ranked(sets,8)],
         "runes":[{"primary_style":key[0],"secondary_style":key[1],"primary_ids":list(key[2]),"secondary_ids":list(key[3]),"stat_ids":list(key[4]),**stats(*v,rune_observations)} for key,v in ranked(runes,8)],

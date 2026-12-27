@@ -8,10 +8,10 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, func, or_, and_
 from .auth import DB, Reader, Writer
-from .models import Tournament, TournamentMatch, TournamentReport, Entry, Team, User, Membership, now
+from .models import Tournament, TournamentMatch, TournamentReport, TournamentMaterial, Entry, Team, User, Membership, now
 from app import demo
 from .teams import Platform, captain, alert
-from .scrims import valid_score
+from .scrims import valid_score, EvidenceInput
 
 router=APIRouter(prefix="/api/v1/tournaments",tags=["Турниры"])
 
@@ -361,6 +361,44 @@ async def find_match(db: DB,t: Tournament,match_id: str,lock: bool=False):
     m=await db.scalar(stmt)
     if not m:raise HTTPException(404,"Матч не найден")
     return m
+
+
+async def material_access(db,t,m,user):
+    teams=(await db.scalars(select(Team).where(Team.id.in_([i for i in (m.team_a_id,m.team_b_id) if i])))).all()
+    owned=[x.id for x in teams if x.captain_id==user.id]
+    if not owned and t.organizer_id!=user.id:raise HTTPException(403,"Материалы доступны организатору и капитанам матча")
+    return teams,owned
+
+
+async def material_json(db,m):
+    rows=(await db.scalars(select(TournamentMaterial).where(TournamentMaterial.match_id==m.id).order_by(TournamentMaterial.created_at,TournamentMaterial.id))).all()
+    result=[]
+    for r in rows:
+        u=await db.get(User,r.author_id);team=await db.get(Team,r.team_id) if r.team_id else None
+        result.append({"id":r.id,"author":u.display_name if u else "Организатор","team":team.name if team else None,"kind":r.kind,"note":r.note,"url":r.url,"created_at":r.created_at})
+    return {"closed":bool(m.winner_id),"materials":result}
+
+
+@router.get("/{id}/matches/{match_id}/materials")
+async def materials(id:str,match_id:str,db:DB,user:Reader):
+    t=await find(db,id);m=await find_match(db,t,match_id);await material_access(db,t,m,user)
+    return await material_json(db,m)
+
+
+@router.post("/{id}/matches/{match_id}/materials",status_code=201)
+async def add_material(id:str,match_id:str,body:EvidenceInput,db:DB,user:Writer):
+    t=await find(db,id,True);m=await find_match(db,t,match_id,True);teams,owned=await material_access(db,t,m,user)
+    if t.status!="active" or m.winner_id or not m.team_a_id or not m.team_b_id or not await get_reports(db,m.id):raise HTTPException(409,"Материалы доступны после первого отчёта и до утверждения счёта")
+    if not t.demo_mode and now()<(m.scheduled_at or t.starts_at):raise HTTPException(409,"Матч ещё не начался")
+    if body.team_id is not None:
+        if body.team_id not in owned:raise HTTPException(403,"Материал подаёт капитан участвующей команды")
+        kind="evidence"
+    elif t.organizer_id==user.id:kind="request"
+    else:raise HTTPException(403,"Выберите участвующую команду")
+    db.add(TournamentMaterial(match_id=m.id,author_id=user.id,team_id=body.team_id,kind=kind,note=body.note,url=body.url))
+    recipients={x.captain_id for x in teams}|{t.organizer_id};recipients.discard(user.id)
+    for uid in recipients:await alert(db,uid,f"{t.name}: {'запрошены материалы встречи' if kind=='request' else 'добавлен материал встречи'}","#tournaments")
+    await db.commit();return await material_json(db,m)
 
 
 @router.get("/{id}/matches/{match_id}/reports")

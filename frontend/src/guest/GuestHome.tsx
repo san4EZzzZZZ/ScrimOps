@@ -121,24 +121,28 @@ function ConnectionBanner(){const [online,setOnline]=useState(navigator.onLine);
 const capabilities = [
   {
     id: 'analysis',
+    href: '#profile',
     title: 'Анализ матчей',
     description: 'Изучай историю игр, результаты и действия игроков.',
     available: true,
   },
   {
     id: 'team',
+    href: '#teams',
     title: 'Поиск команды',
     description: 'Находи игроков по ролям и собирай свой состав.',
     available: true,
   },
   {
     id: 'scrims',
+    href: '#scrim-search',
     title: 'Скримы',
     description: 'Договаривайся о тренировках с другими командами.',
     available: true,
   },
   {
     id: 'tournaments',
+    href: '#tournaments',
     title: 'Турниры',
     description: 'Участвуй в соревнованиях и следи за результатами.',
     available: true,
@@ -164,10 +168,10 @@ function Capabilities() {
         <p>От анализа игры до командной подготовки.</p>
       </div>
       <ul className={styles.capabilities}>
-        {capabilities.map(({ id, title, description, available }) => (
+        {capabilities.map(({ id, title, description, available, href }) => (
           <li key={id} className={styles.capability}>
             <div className={styles.capabilityIcon}><CapabilityIcon id={id} /></div>
-            <h3>{title}</h3>
+            <h3><a href={href} className={styles.capabilityLink}>{title} <span aria-hidden="true">↗</span></a></h3>
             <p>{description}</p>
             {!available && <span className={styles.planned}>В разработке</span>}
           </li>

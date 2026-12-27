@@ -688,3 +688,8 @@
 .connectionBanner { max-width:1280px;width:100%;margin:12px auto 0;background:#292333;color:#ffd2a2;border:1px solid #6f563c;padding:12px 14px;border-radius:8px;font-size:13px; }.connectionBanner a { color:#68e8ba;font-weight:600; }
 
 .moreMenu { max-height:min(65vh,480px);overflow-y:auto; }
+
+.capabilityLink { color: inherit; text-decoration: none; }
+.capabilityLink span { color: var(--guest-accent); margin-left: 3px; font-size: .85em; }
+.capabilityLink:hover { color: var(--guest-accent); }
+.capabilityLink:focus-visible { outline: 2px solid var(--guest-accent); outline-offset: 4px; border-radius: 2px; }

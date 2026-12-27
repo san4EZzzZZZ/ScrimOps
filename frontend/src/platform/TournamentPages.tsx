@@ -6,6 +6,13 @@ import { ConfirmAction,type Confirmation } from './TeamPages';
 
 type Match=Tournament["matches"][number];
 type ReportDetail={state:string;reports:{team_id:string;wins_a:number;wins_b:number;note:string}[];decision_note:string};
+type MatchMaterials={closed:boolean;materials:{id:string;author:string;team:string|null;kind:string;note:string;url:string;created_at:number}[]};
+function TournamentMaterials({t,m,user,acting,organizer}:{t:Tournament;m:Match;user:Account;acting:Team[];organizer:boolean}){
+ const path='/tournaments/'+t.id+'/matches/'+m.id+'/materials',data=useData<MatchMaterials|null>(path,null),a=useAction();
+ async function submit(e:FormEvent<HTMLFormElement>){const form=e.currentTarget,f=formData(e),tid=str(f,'evidence_team');if(await a.run(()=>api(path,{method:'POST',csrf:user.csrf,body:{team_id:tid||null,note:str(f,'material_note'),url:str(f,'material_url')}}),'Материал турнира сохранён')){form.reset();data.refresh()}}
+ return <section className={s.section}><h3>Материалы турнира</h3><p className={s.note}>Видны организатору и капитанам обеих команд. Не размещай секреты и чужие личные данные. Ссылки не загружаются автоматически.</p><Message error={data.error||a.error} success={a.success}/>{data.loading?<p className={s.note}>Загрузка…</p>:data.data&&<>{data.data.materials.length?data.data.materials.map(x=><article key={x.id} className={s.materialRow}><strong>{x.kind==='request'?'Запрос организатора':x.team||x.author}</strong><p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{x.note}</p>{x.url&&<a href={x.url} target="_blank" rel="noreferrer noopener" className={s.link}>Открыть внешний материал ↗</a>}<small className={s.note}>{dateLabel(x.created_at)}</small></article>):<p className={s.note}>Материалов пока нет.</p>}{(data.data.closed||m.winner_id)?<p className={s.note}>Архив материалов, счёт утверждён.</p>:<form className={s.fields} onSubmit={submit}><Field label="От кого"><select name="evidence_team">{acting.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}{organizer&&<option value="">Запрос организатора</option>}</select></Field><Field label="Описание материала турнира"><textarea name="material_note" required minLength={2} maxLength={2000}/></Field><Field label="Ссылка на материал (необязательно)"><input name="material_url" type="url" maxLength={500}/></Field><FormActions busy={a.busy} submit="Добавить материал турнира"/></form>}</>}</section>
+}
+
 function TournamentMatchCard({t,m,user,mine,onUpdate}:{t:Tournament;m:Match;user:Account|null;mine:Team[];onUpdate:()=>void}) {
   const a=useAction(),[showReports,setShowReports]=useState(false);
   const organizer=t.organizer_id===user?.id;
@@ -32,7 +39,7 @@ function TournamentMatchCard({t,m,user,mine,onUpdate}:{t:Tournament;m:Match;user
       <Field label="Комментарий"><textarea name="note" maxLength={1000}/></Field><FormActions busy={a.busy} submit="Передать отчёт"/>
     </form></details>}
     {user&&(organizer||acting.length>0)&&m.reported_team_ids.length>0&&<button type="button" className={s.link} onClick={()=>setShowReports(v=>!v)}>{showReports?'Скрыть отчёты':'Проверить отчёты'}</button>}
-    {showReports&&<><Message error={reports.error}/>{reports.loading?<p className={s.note}>Загрузка…</p>:reports.data?.reports.map(r=><p key={r.team_id} className={s.note}>{[m.team_a,m.team_b].find(x=>x?.id===r.team_id)?.name}: {r.wins_a} : {r.wins_b}{r.note?' · '+r.note:''}</p>)}</>}
+    {showReports&&<><Message error={reports.error}/>{reports.loading?<p className={s.note}>Загрузка…</p>:reports.data?.reports.map(r=><p key={r.team_id} className={s.note}>{[m.team_a,m.team_b].find(x=>x?.id===r.team_id)?.name}: {r.wins_a} : {r.wins_b}{r.note?' · '+r.note:''}</p>)}{reports.data&&user&&<TournamentMaterials t={t} m={m} user={user} acting={acting} organizer={organizer}/>}</>}
     {ready&&organizer&&<form className={s.fields} onSubmit={score} style={{marginTop:12}}>
       <div className={s.scoreForm}><input type="number" name="a" aria-label={m.team_a!.name+' побед'} min={0} max={Math.floor(t.best_of/2)+1} required/><span>:</span><input type="number" name="b" aria-label={m.team_b!.name+' побед'} min={0} max={Math.floor(t.best_of/2)+1} required/></div>
       <Field label="Причина ручного решения" note={m.report_state==='disputed'?'Счёт оспаривается. Обоснуйте решение.':'При расхождении или отсутствии отчётов причина обязательна.'}><input name="reason" maxLength={1000} placeholder="Комментарий организатора"/></Field>

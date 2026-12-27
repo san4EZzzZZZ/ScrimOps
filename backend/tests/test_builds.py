@@ -6,7 +6,7 @@ os.environ.setdefault("POSTGRES_USER","test")
 os.environ.setdefault("POSTGRES_PASSWORD","test")
 os.environ.setdefault("POSTGRES_DB","test")
 from app.main import app
-from app.builds import summarize
+from app.builds import summarize,matchup_timelines
 
 
 class BuildsTests(unittest.TestCase):
@@ -29,6 +29,17 @@ class BuildsTests(unittest.TestCase):
         self.assertEqual(v['runes'][0]['win_rate'],100);self.assertEqual(v['spells'][0]['win_rate'],50)
         self.assertEqual(v['runes'][0]['share'],100)
 
+    def test_matchup_requires_unique_opposing_same_role(self):
+        def p(champion,team,role='MIDDLE',win=True,items=None):return {'champion':champion,'team_id':team,'role':role,'win':win,'items':items or [1001]}
+        def m(mid,players):return {'id':mid,'queue_id':420,'duration_seconds':1800,'participants':players}
+        one=m('one',[p('Ahri',100),p('Annie',200,win=False),p('Lux',100,'UTILITY')]);two=m('two',[p('Ahri',100,win=False),p('Lux',200)]);three=m('three',[p('Ahri',100),p('Annie',100),p('Annie',200)]);four=m('four',[p('Ahri',None),p('Annie',200)])
+        results=summarize([one,two,three,four,one],'Ahri','MIDDLE','annie')
+        self.assertEqual(results['observations'],1);self.assertEqual(results['matchup_observations'],1);self.assertEqual(results['matchup_win_rate'],100)
+        self.assertEqual({x['champion']:x['games'] for x in results['opponents']},{'Annie':1,'Lux':1})
+        fs=[(mid,[{'champion':'Ahri','role':'MIDDLE','win':True}]) for mid in ['one','two','three','four','missing']]
+        filtered=matchup_timelines([one,two,three,four],fs,'Ahri','MIDDLE','annie')
+        self.assertEqual([mid for mid,data in filtered if data],['one'])
+
 
 class DemoBuildAPI(unittest.IsolatedAsyncioTestCase):
     async def test_demo_builds_labelled_and_sample_measured(self):
@@ -38,3 +49,7 @@ class DemoBuildAPI(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(r.status_code,200,r.text);v=r.json()
                 self.assertEqual(v["source"],"demo");self.assertGreater(v["observations"],0)
                 self.assertNotIn(3364,v["sets"][0]["item_ids"])
+                match=await c.get('/api/v1/lol/champions/builds?champion=Ahri&platform=ru&role=MIDDLE&opponent=Annie')
+                self.assertEqual(match.status_code,200);self.assertGreater(match.json()['matchup_observations'],0);self.assertGreater(match.json()['timeline']['timeline_matches'],0)
+                empty=await c.get('/api/v1/lol/champions/builds?champion=Ahri&platform=ru&role=MIDDLE&opponent=Unknown')
+                self.assertEqual(empty.json()['observations'],0);self.assertEqual(empty.json()['timeline']['timeline_matches'],0)

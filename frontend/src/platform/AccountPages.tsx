@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useState, useEffect, useRef, type FormEvent } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -46,10 +46,12 @@ export function AccountPage({auth}:{auth:AuthState}) {
 }
 export function ListingPage({user}:{user:Account}) {
   const state=useData<Listing|null>('/listings/me',null);const a=useAction();
-  async function save(e:FormEvent<HTMLFormElement>){const f=formData(e);const ok=await a.run(()=>api('/listings/me',{method:'PUT',csrf:user.csrf,body:{platform:str(f,'platform'),position:str(f,'position'),riot_id:str(f,'riot_id'),rank:str(f,'rank'),availability:str(f,'availability'),description:str(f,'description'),published:f.get('published')==='on'}}),'Анкета сохранена');if(ok)state.refresh()}
-  return <><Hero crumb="Каталог / Моя анкета" title="Анкета игрока" description="Помоги капитанам найти тебя по позиции и серверу." action={<a className={s.secondary} href="#players">Каталог</a>}/><Message error={state.error||a.error} success={a.success}/>
+  const [dirty,setDirty]=useState(false),[exit,setExit]=useState<Confirmation|null>(null);const allow=useRef(false);
+  useEffect(()=>{if(!dirty)return;const unload=(e:BeforeUnloadEvent)=>{if(!allow.current){e.preventDefault();e.returnValue=''}};const click=(e:MouseEvent)=>{if(allow.current||e.defaultPrevented||e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;const link=(e.target as Element|null)?.closest('a[href]') as HTMLAnchorElement|null;if(!link||link.target&&link.target!=='_self'||link.download)return;const url=new URL(link.href,location.href);if(url.origin!==location.origin||url.href===location.href)return;e.preventDefault();e.stopPropagation();setExit({title:'Несохранённые изменения',description:'Изменения анкеты не сохранены. Вернись к форме, чтобы сохранить их, или уйди без сохранения.',submit:'Уйти без сохранения',run:async()=>{allow.current=true;setDirty(false);location.assign(url.href)}})};window.addEventListener('beforeunload',unload);document.addEventListener('click',click,true);return()=>{window.removeEventListener('beforeunload',unload);document.removeEventListener('click',click,true)}},[dirty]);
+  async function save(e:FormEvent<HTMLFormElement>){const f=formData(e);const ok=await a.run(()=>api('/listings/me',{method:'PUT',csrf:user.csrf,body:{platform:str(f,'platform'),position:str(f,'position'),riot_id:str(f,'riot_id'),rank:str(f,'rank'),availability:str(f,'availability'),description:str(f,'description'),published:f.get('published')==='on'}}),'Анкета сохранена');if(ok){setDirty(false);state.refresh()}}
+  return <><Hero crumb="Каталог / Моя анкета" title="Анкета игрока" description="Помоги капитанам найти тебя по позиции и серверу." action={<a className={s.secondary} href="#players">Каталог</a>}/><Message error={state.error||a.error} success={a.success}/><ConfirmAction value={exit} busy={a.busy} close={()=>setExit(null)}/>{dirty&&<p role="status" className={s.note}>Есть несохранённые изменения.</p>}
     {state.data&&<p className={s.note}><span className={s.status} data-status={state.data.published?'confirmed':'pending'}>{state.data.published?'Анкета опубликована':'Черновик · не виден в каталоге'}</span></p>}
-    {state.loading?<Empty>Загружаем анкету…</Empty>:<form key={state.data?.id||'new'} className={s.panel+' '+s.formPanel+' '+s.fields} onSubmit={save}>
+    {state.loading?<Empty>Загружаем анкету…</Empty>:<form key={state.data?.id||'new'} className={s.panel+' '+s.formPanel+' '+s.fields} onChange={()=>setDirty(true)} onSubmit={save}>
       <div className={s.formGrid}>
         <Field label="Сервер"><select name="platform" defaultValue={state.data?.platform||'ru'}>{['ru','euw','eune','tr','na','br','lan','las','kr','jp','oce','sg','ph','tw','th','vn'].map(v=><option key={v} value={v}>{v.toUpperCase()}</option>)}</select></Field>
         <Field label="Позиция"><select name="position" defaultValue={state.data?.position||'MIDDLE'}>{Object.entries({TOP:'Топ',JUNGLE:'Лес',MIDDLE:'Мид',BOTTOM:'Керри',UTILITY:'Поддержка'}).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></Field>

@@ -74,6 +74,25 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status_code,201,r.text)
         return r.json()
 
+    async def test_shared_riot_gate_and_retry_cooldown(self):
+        if not self.admin:self.skipTest("PostgreSQL shared pacing integration")
+        from app.riot_gate import reserve_slot,record_retry,wait_for_slot,GateBusy,retry_seconds
+        from app import lol
+        from unittest.mock import AsyncMock
+        first=await asyncio.gather(*[reserve_slot(self.sessions,spacing=2) for _ in range(5)])
+        self.assertEqual(sum(v==0 for v in first),1)
+        self.assertTrue(all(v>=0 for v in first))
+        await record_retry(self.sessions,'8');self.assertGreater(await reserve_slot(self.sessions),6)
+        await record_retry(self.sessions,'1');self.assertGreater(await reserve_slot(self.sessions),6)
+        with self.assertRaises(GateBusy):await wait_for_slot(self.sessions,max_wait=0)
+        async with self.sessions.begin() as db:await db.execute(text('UPDATE riot_shared_gate SET next_at=0,cooldown_until=0'))
+        client=AsyncMock();client.get.return_value=httpx.Response(429,headers={'Retry-After':'4'})
+        with patch.object(lol,'SessionLocal',self.sessions):
+            with self.assertRaises(Exception) as err:await lol.riot_get(client,'europe','/synthetic')
+            self.assertEqual(err.exception.status_code,429);self.assertEqual(err.exception.headers['Retry-After'],'4')
+        self.assertGreater(await reserve_slot(self.sessions),2);self.assertEqual(retry_seconds('bad'),30)
+        self.assertEqual(client.get.await_count,1)
+
     async def test_accounts_sessions_and_security(self):
         c,u=await self.client("Raven")
         self.assertEqual((await c.get("/api/v1/auth/me")).json()["id"],u["id"])
@@ -325,11 +344,21 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(m["report_state"],"disputed");self.assertIsNone(m["winner_id"])
         reports=(await ca.get(endpoint+"/reports")).json()["reports"]
         self.assertEqual(len(reports),2)
+        self.assertEqual((await cc.get(endpoint+"/materials")).status_code,403)
+        self.assertEqual((await cc.post(endpoint+"/materials",json={"note":"Unauthorised","team_id":a['id']})).status_code,403)
+        self.assertEqual((await cb.post(endpoint+"/materials",json={"note":"Bad url","team_id":b['id'],"url":"javascript:alert(1)"})).status_code,422)
+        self.assertEqual((await cb.post(endpoint+"/materials",json={"note":"Wrong captain","team_id":a['id']})).status_code,403)
+        req=await ca.post(endpoint+"/materials",json={"note":"Дополнительные материалы"});self.assertEqual(req.status_code,201,req.text)
+        ev=await cb.post(endpoint+"/materials",json={"note":"Учебный протокол","team_id":b['id'],"url":"https://example.test/match"});self.assertEqual(ev.status_code,201,ev.text)
+        self.assertEqual({x['kind'] for x in (await ca.get(endpoint+"/materials")).json()['materials']},{'request','evidence'})
+        self.assertNotIn('Учебный протокол',(await cc.get(path)).text)
         self.assertEqual((await cb.post(endpoint+"/score",json={"score_a":2,"score_b":1})).status_code,403)
         self.assertEqual((await ca.post(endpoint+"/score",json={"score_a":2,"score_b":1})).status_code,409)
         r=await ca.post(endpoint+"/score",json={"score_a":2,"score_b":1,"reason":"Ручная учебная сверка"})
         self.assertEqual(r.status_code,200,r.text);self.assertEqual(r.json()["status"],"completed")
         self.assertEqual(r.json()["matches"][0]["report_state"],"completed")
+        archive=(await cb.get(endpoint+"/materials")).json();self.assertTrue(archive['closed']);self.assertEqual(len(archive['materials']),2)
+        self.assertEqual((await cb.post(endpoint+"/materials",json={"note":"Late edit","team_id":b['id']})).status_code,409)
 
     async def test_saved_game_reference_is_not_account_verification(self):
         a,_=await self.client("LinkOne");b,_=await self.client("LinkTwo")
@@ -848,7 +877,7 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         import time
         from app.lol import ensure_collector_tables,pack_collector_match
         m={"id":"RU_demo_1","queue_id":420,"duration_seconds":1800,"started_at":int(time.time()*1000),"participants":[
-                {"champion":"Ahri","champion_id":103,"role":"MIDDLE","win":True,"items":[6655,3020,4645,3157,0,0,3364]}]}
+                {"champion":"Ahri","champion_id":103,"role":"MIDDLE","team_id":100,"win":True,"items":[6655,3020,4645,3157,0,0,3364]},{"champion":"Annie","champion_id":1,"role":"MIDDLE","team_id":200,"win":False,"items":[1001]}]}
         payload,stats=pack_collector_match(m)
         async with self.sessions.begin() as db:
             await ensure_collector_tables(db)
@@ -859,3 +888,5 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
                 r=await c.get("/api/v1/lol/champions/builds?champion=Ahri&platform=ru&role=MIDDLE")
                 self.assertEqual(r.status_code,200,r.text);v=r.json();self.assertEqual(v["source"],"stored_matches")
                 self.assertEqual(v["observations"],1);self.assertEqual(v["sets"][0]["item_ids"],[3020,3157,4645,6655])
+                pair=await c.get('/api/v1/lol/champions/builds?champion=Ahri&platform=ru&role=MIDDLE&opponent=Annie')
+                self.assertEqual(pair.status_code,200);self.assertEqual(pair.json()['matchup_observations'],1);self.assertEqual(pair.json()['sets'][0]['item_ids'],[3020,3157,4645,6655])
