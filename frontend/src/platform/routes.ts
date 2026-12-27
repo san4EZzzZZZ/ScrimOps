@@ -1,4 +1,4 @@
 /** One URL routing model shared by the independently composed desktop/mobile screens. */
-export const platformViews=['home','calendar','not-found','riot-help','about','games','login','signup','reset','new-password','account','players','teams','my-listing','my-teams','invitations','applications','scrims','notifications','tournaments','training','game-accounts','team-training','disputes','builds'] as const;
+export const platformViews=['home','calendar','team-history','not-found','riot-help','about','games','login','signup','reset','new-password','account','players','teams','my-listing','my-teams','invitations','applications','scrims','notifications','tournaments','training','game-accounts','team-training','disputes','builds'] as const;
 export type PlatformView=typeof platformViews[number];
 export function isPlatformView(view:string):view is PlatformView{return (platformViews as readonly string[]).includes(view)}

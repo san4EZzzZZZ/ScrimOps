@@ -11,6 +11,7 @@ import { DisputesPage } from './DisputesPage';
 import { BuildsPage,type BuildAssets } from './BuildsPage';
 import { Empty } from './components';
 import { DashboardPage,CalendarPage } from './DashboardPages';
+import { TeamHistoryPage } from './TeamHistoryPage';
 import { InfoPage } from './InfoPages';
 import { RecoveryPage } from './RecoveryPages';
 import s from './platform.module.css';
@@ -29,6 +30,7 @@ export function PlatformApp({view,auth,assets}:{view:PlatformView;auth:AuthState
   else if(!user)content=<NeedLogin title={view==='scrims'?'Скримы':'Войди в ScrimOps'}/>;
   else if(view==='home')content=<DashboardPage user={user}/>;
   else if(view==='calendar')content=<CalendarPage user={user}/>;
+  else if(view==='team-history')content=<TeamHistoryPage/>;
   else if(view==='account')content=<AccountPage auth={auth}/>;
   else if(view==='my-listing')content=<ListingPage user={user}/>;
   else if(view==='my-teams')content=<MyTeamsPage user={user}/>;
