@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Literal
+from urllib.parse import urlparse
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, or_, and_
 from .auth import DB, Reader, Writer
-from .models import Scrim, Proposal, Report, Team, Membership, User, ScrimShift, ScrimResolution, ScrimSlot, now
+from .models import Scrim, Proposal, Report, Team, Membership, User, ScrimShift, ScrimResolution, ScrimSlot, ScrimDisputeMessage, now
 from .teams import get_team, captain, require_role, team_role, alert, Platform
 
 router = APIRouter(prefix="/api/v1/scrims", tags=["Скримы"])
@@ -334,3 +335,78 @@ async def report(scrim_id: str, body: SubmitScore, db: DB, user: Writer):
                                "disputed":"Счёт не совпал — встреча оспаривается"}[s.status])
     await db.commit()
     return await render(db,s)
+
+
+class EvidenceInput(BaseModel):
+    note:str=Field(min_length=2,max_length=2000)
+    url:str=Field(default="",max_length=500)
+    team_id:str|None=None
+    @field_validator("note")
+    @classmethod
+    def clean(cls,v):
+        v=v.strip()
+        if len(v)<2:raise ValueError("Добавьте описание материала")
+        return v
+    @field_validator("url")
+    @classmethod
+    def safe_url(cls,v):
+        v=v.strip()
+        if v:
+            u=urlparse(v)
+            if u.scheme not in ("http","https") or not u.hostname or u.username or u.password or any(ord(c)<32 for c in v):raise ValueError("Нужна обычная ссылка HTTP или HTTPS без учётных данных")
+        return v
+
+class OpenDispute(EvidenceInput):
+    team_id:str
+    expected_version:int=Field(ge=1)
+
+async def dispute_access(db,scrim_id,user,lock=False,require_case=True):
+    stmt=select(Scrim).where(Scrim.id==scrim_id)
+    if lock:stmt=stmt.with_for_update()
+    s=await db.scalar(stmt)
+    if not s:raise HTTPException(404,"Спор не найден")
+    teams=(await db.scalars(select(Team).where(Team.id.in_([s.team_a_id,s.team_b_id])))).all()
+    owned=[t.id for t in teams if t.captain_id==user.id]
+    if not user.is_admin and not owned:raise HTTPException(403,"Материалы доступны капитанам и оператору")
+    resolved=await db.get(ScrimResolution,s.id)
+    if require_case and s.status!="disputed" and not resolved:raise HTTPException(404,"Спор ещё не открыт")
+    return s,owned,resolved
+
+async def dispute_json(db,s,resolved):
+    rows=(await db.scalars(select(ScrimDisputeMessage).where(ScrimDisputeMessage.scrim_id==s.id).order_by(ScrimDisputeMessage.created_at,ScrimDisputeMessage.id))).all()
+    messages=[]
+    for r in rows:
+        author=await db.get(User,r.author_id);team=await db.get(Team,r.team_id) if r.team_id else None
+        messages.append({"id":r.id,"author":author.display_name if author else "Оператор","team":team.name if team else None,"kind":r.kind,"note":r.note,"url":r.url,"created_at":r.created_at})
+    return {"scrim_id":s.id,"status":"resolved" if resolved else "disputed","messages":messages,"resolution":{"score_a":resolved.score_a,"score_b":resolved.score_b,"reason":resolved.reason,"created_at":resolved.created_at} if resolved else None}
+
+@router.get("/{id}/dispute")
+async def get_dispute(id:str,db:DB,user:Reader):
+    s,_,resolved=await dispute_access(db,id,user);return await dispute_json(db,s,resolved)
+
+@router.post("/{id}/dispute/open")
+async def open_dispute(id:str,body:OpenDispute,db:DB,user:Writer):
+    s,owned,resolved=await dispute_access(db,id,user,lock=True,require_case=False)
+    if body.team_id not in owned:raise HTTPException(403,"Спор открывает капитан участвующей команды")
+    version_check(s,body.expected_version)
+    if resolved or s.status not in ("confirmed","reported") or s.starts_at+s.duration_minutes*60>now():raise HTTPException(409,"Спор можно открыть после завершения времени подтверждённой встречи")
+    s.status="disputed";s.version+=1
+    shift=await db.get(ScrimShift,s.id)
+    if shift:await db.delete(shift)
+    db.add(ScrimDisputeMessage(scrim_id=s.id,author_id=user.id,team_id=body.team_id,kind="evidence",note=body.note,url=body.url))
+    await send_alert(db,opponent(s,body.team_id),"Капитан открыл спор по результату встречи")
+    await db.commit();return await dispute_json(db,s,None)
+
+@router.post("/{id}/dispute/messages",status_code=201)
+async def add_dispute_message(id:str,body:EvidenceInput,db:DB,user:Writer):
+    s,owned,resolved=await dispute_access(db,id,user,lock=True)
+    if resolved or s.status!="disputed":raise HTTPException(409,"Спор уже закрыт")
+    if user.is_admin:
+        kind="request";team_id=None
+    else:
+        if body.team_id not in owned:raise HTTPException(403,"Выберите участвующую команду")
+        kind="evidence";team_id=body.team_id
+    db.add(ScrimDisputeMessage(scrim_id=s.id,author_id=user.id,team_id=team_id,kind=kind,note=body.note,url=body.url))
+    if kind=="request":
+        for tid in (s.team_a_id,s.team_b_id):await send_alert(db,tid,"Оператор запросил дополнительные материалы по спору")
+    await db.commit();return await dispute_json(db,s,None)

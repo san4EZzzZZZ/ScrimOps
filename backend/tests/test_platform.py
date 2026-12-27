@@ -383,6 +383,28 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         await cap.patch(root+f"/members/{mu['id']}/role",json={"role":"member"})
         self.assertEqual((await manager.post(root+"/invitations",json={"user_id":ou["id"],"position":"JUNGLE"})).status_code,403)
 
+    async def test_manual_dispute_materials_and_archive(self):
+        a,ua=await self.client("EvidenceA");b,ub=await self.client("EvidenceB");operator,uo=await self.client("EvidenceAdmin");other,ux=await self.client("EvidenceOther")
+        ta=await self.team(a,"Evidence A");tb=await self.team(b,"Evidence B")
+        async with self.sessions.begin() as db:
+            op=await db.get(User,uo['id']);op.is_admin=True
+        r=await a.post('/api/v1/scrims',json={'team_id':ta['id'],'opponent_id':tb['id'],'starts_at':self.future,'duration_minutes':60,'best_of':3});self.assertEqual(r.status_code,201,r.text)
+        id=r.json()['id'];path='/api/v1/scrims/'+id
+        s=(await b.post(path+'/reply',json={'team_id':tb['id'],'expected_version':1,'action':'accept'})).json()
+        self.assertEqual((await a.post(path+'/dispute/open',json={'team_id':ta['id'],'expected_version':s['version'],'note':'manual dispute'})).status_code,409)
+        with patch('app.platform.scrims.now',return_value=s['starts_at']+s['duration_minutes']*60+1):
+            c=await a.post(path+'/dispute/open',json={'team_id':ta['id'],'expected_version':s['version'],'note':'Протокол встречи','url':'https://example.test/protocol'})
+        self.assertEqual(c.status_code,200,c.text);self.assertEqual(c.json()['status'],'disputed');self.assertEqual(len(c.json()['messages']),1)
+        self.assertEqual((await other.get(path+'/dispute')).status_code,403)
+        self.assertEqual((await b.post(path+'/dispute/messages',json={'team_id':tb['id'],'note':'Проверка','url':'javascript:alert(1)'})).status_code,422)
+        self.assertEqual((await b.post(path+'/dispute/messages',json={'team_id':tb['id'],'note':'Ответ капитана'})).status_code,201)
+        self.assertEqual((await operator.post(path+'/dispute/messages',json={'note':'Запросить протокол'})).status_code,201)
+        self.assertEqual(len((await a.get(path+'/dispute')).json()['messages']),3)
+        resolution=await operator.post('/api/v1/admin/disputes/'+id+'/resolve',json={'score_a':2,'score_b':1,'reason':'Проверены материалы обеих сторон'})
+        self.assertEqual(resolution.status_code,200,resolution.text)
+        archived=(await operator.get('/api/v1/admin/disputes?closed=true')).json();self.assertIn(id,[x['id'] for x in archived]);c=(await b.get(path+'/dispute')).json();self.assertEqual(c['status'],'resolved');self.assertEqual(len(c['messages']),3)
+        self.assertEqual((await b.post(path+'/dispute/messages',json={'team_id':tb['id'],'note':'поздно'})).status_code,409)
+
     async def test_personal_challenge_and_friendly_duel_unverified_private(self):
         a,ua=await self.client("ChallengeA");b,ub=await self.client("ChallengeB");c,uc=await self.client("ChallengeOther")
         with patch.dict(os.environ,{'GAME_PROVIDER':'demo'}):

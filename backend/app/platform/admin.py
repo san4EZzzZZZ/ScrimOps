@@ -27,9 +27,10 @@ def check_admin(user):
 
 
 @router.get("/disputes")
-async def disputes(db:DB,user:Reader):
+async def disputes(db:DB,user:Reader,closed:bool=False):
     check_admin(user)
-    rows=(await db.scalars(select(Scrim).where(Scrim.status=="disputed").order_by(Scrim.starts_at.desc()).limit(100))).all()
+    stmt=select(Scrim).join(ScrimResolution,ScrimResolution.scrim_id==Scrim.id) if closed else select(Scrim).where(Scrim.status=="disputed")
+    rows=(await db.scalars(stmt.order_by(Scrim.starts_at.desc()).limit(100))).all()
     return [await render(db,s) for s in rows]
 
 

@@ -364,3 +364,15 @@ class FriendlyDuel(Base):
     a_match_id: Mapped[str|None]=mapped_column(String(100),nullable=True)
     b_match_id: Mapped[str|None]=mapped_column(String(100),nullable=True)
     winner_id: Mapped[str|None]=mapped_column(ForeignKey("scrim_users.id"),nullable=True)
+
+
+class ScrimDisputeMessage(Base):
+    __tablename__="scrim_dispute_messages"
+    id: Mapped[str]=mapped_column(String(36),primary_key=True,default=uid)
+    scrim_id: Mapped[str]=mapped_column(ForeignKey("scrim_series.id",ondelete="CASCADE"),index=True)
+    author_id: Mapped[str]=mapped_column(ForeignKey("scrim_users.id"))
+    team_id: Mapped[str|None]=mapped_column(ForeignKey("scrim_teams.id"),nullable=True)
+    kind: Mapped[str]=mapped_column(String(16))
+    note: Mapped[str]=mapped_column(Text)
+    url: Mapped[str]=mapped_column(String(500),default="")
+    created_at: Mapped[int]=mapped_column(default=now)
