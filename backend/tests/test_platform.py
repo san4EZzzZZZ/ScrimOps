@@ -595,7 +595,7 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
             # Simulate a legacy queue without new scheduling columns.
             await db.execute(text("CREATE TABLE collector_queue (platform TEXT NOT NULL, puuid TEXT NOT NULL, processed_at TIMESTAMPTZ, added_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(platform,puuid))"))
             await db.execute(text("INSERT INTO collector_queue (platform,puuid) VALUES ('ru','old-seed')"))
-        with patch.multiple(collector,SessionLocal=self.sessions,PLATFORM="ru",DAILY_REQUESTS=3,MATCH_TARGET=1,MAX_PLAYERS=2,save_players=AsyncMock()):
+        with patch.multiple(collector,SessionLocal=self.sessions,PLATFORM="ru",DAILY_REQUESTS=3,MATCH_TARGET=1,MAX_PLAYERS=2,TIMELINE_PERCENT=0,save_players=AsyncMock()):
             await collector.init_policy();await collector.init_policy()
             await collector.set_state("starting")
             slots=await asyncio.gather(*[collector.reserve_request() for _ in range(8)])
@@ -648,6 +648,34 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
             for patch_name,item in [('auto',2003),('16.9',1001),('unknown',3001)]:
                 result=await c.get('/api/v1/lol/champions/builds',params={'champion':'Ahri','platform':'ru','role':'MIDDLE','patch':patch_name})
                 self.assertEqual(result.status_code,200,result.text);v=result.json();self.assertEqual(v['observations'],1);self.assertEqual(v['sets'][0]['item_ids'],[item]);self.assertEqual(v['spell_observations'],1)
+
+    async def test_sampled_timeline_feature_ingestion_and_build_api(self):
+        if not self.admin:self.skipTest("PostgreSQL timeline integration")
+        from app import collector,lol
+        from unittest.mock import AsyncMock
+        import json
+        stamp=int(datetime.now(timezone.utc).timestamp()*1000)
+        match_id='RU_TIMELINE'
+        info={'gameVersion':'16.10.1','gameStartTimestamp':stamp,'queueId':420,'participants':[{'participantId':1,'championName':'Ahri','teamPosition':'MIDDLE','win':True}]}
+        def item(cost,tags=()):return {'gold':{'total':cost,'purchasable':True},'maps':{'11':True},'tags':list(tags)}
+        items={'1056':item(400),'2003':item(50,['Consumable']),'3020':item(1100,['Boots']),'3001':item(2700),'3002':item(2900),'3003':item(3100)}
+        events=[{'participantId':1,'timestamp':t,'type':'ITEM_PURCHASED','itemId':i} for t,i in [(500,1056),(600,2003),(600000,3020),(800000,3001),(900000,3002),(1000000,3003)]]
+        fake=AsyncMock();fake.get.return_value={'info':{'frames':[{'events':events}]}}
+        row={'id':match_id,'game_version':'16.10.1','queue_id':420,'duration_seconds':1850,'started_at':stamp,'participants':[{'champion':'Ahri','champion_id':103,'role':'MIDDLE','win':True,'items':[3001,3020,3002]}]}
+        payload,stats=lol.pack_collector_match(row)
+        async with self.sessions.begin() as db:
+            await lol.ensure_collector_tables(db)
+            await db.execute(text("INSERT INTO collector_match_archive (platform,match_id,payload,stats) VALUES ('ru',:id,:payload,CAST(:stats AS jsonb))"),{'id':match_id,'payload':payload,'stats':json.dumps(stats)})
+        with patch.multiple(collector,SessionLocal=self.sessions,PLATFORM='ru',TIMELINE_PERCENT=100,patch_items=AsyncMock(return_value=items)):
+            await collector.collect_timeline(fake,'europe',match_id,info)
+        fake.get.assert_awaited_once()
+        async with self.sessions.begin() as db:
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_timeline_features")),1)
+        c=httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test");self.clients.append(c)
+        with patch.dict(os.environ,{'GAME_PROVIDER':'riot'}),patch.object(lol,'SessionLocal',self.sessions):
+            outcome=await c.get('/api/v1/lol/champions/builds?champion=Ahri&platform=ru&role=MIDDLE&patch=16.10')
+            self.assertEqual(outcome.status_code,200,outcome.text)
+            v=outcome.json()['timeline'];self.assertEqual(v['timeline_matches'],1);self.assertEqual(v['starters'][0]['item_ids'],[1056,2003]);self.assertEqual(v['cores'][0]['item_ids'],[3020,3001,3002]);self.assertEqual(v['cores'][0]['optional'][0]['items'][0]['item_id'],3003)
 
     async def test_observed_builds_reads_real_postgres_archive(self):
         import json

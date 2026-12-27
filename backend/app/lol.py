@@ -333,6 +333,12 @@ async def ensure_collector_tables(session):
         )
     """))
 
+    await session.execute(text("""CREATE TABLE IF NOT EXISTS collector_timeline_features (
+        platform TEXT NOT NULL, match_id TEXT NOT NULL, patch TEXT NOT NULL,
+        started_at BIGINT NOT NULL, parser_version INTEGER NOT NULL, features JSONB NOT NULL,
+        collected_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(platform,match_id))"""))
+    await session.execute(text("CREATE INDEX IF NOT EXISTS ix_collector_timeline_patch ON collector_timeline_features(platform,patch,started_at)"))
+
 
 def pack_collector_match(match):
     """Store full data losslessly; keep only the small fields required for statistics."""
@@ -621,14 +627,17 @@ async def champion_builds(champion: str=Query(min_length=1,max_length=40),
                           platform: Platform=Platform.ru,
                           role: str=Query("ALL",pattern="^(ALL|TOP|JUNGLE|MIDDLE|BOTTOM|UTILITY)$"),patch:str=Query("auto",pattern=PATCH_PATTERN)):
     from app.builds import summarize,unpack_archive
+    from app.purchase_features import aggregate_features,PARSER_VERSION
     champion=champion.strip()
     if not champion:raise HTTPException(422,"Укажите чемпиона")
     if demo.enabled():
         matches=demo.matches(demo.player("Raven","RU1")) if platform.value=="ru" else []
         selected,available=choose_patch((m.get("game_version") for m in matches),patch)
         matches=[m for m in matches if normalize_patch(m.get("game_version"))==selected]
+        # Fictional timeline observations, explicitly separate from the final inventory.
+        features=[(m["id"],[{"champion":p.get("champion"),"role":p.get("role"),"win":p.get("win"),"starter":[1056,2003,2003],"completed":[6655,3020,4645,3157,3165],"skills":[1,3,2,1,1,4]} for p in m.get("participants",[])]) for m in matches]
         return {"champion":champion,"platform":platform.value,"role":role,"source":"demo","patch":selected,"available_patches":available,
-                **summarize(matches,champion,role)}
+                **summarize(matches,champion,role),"timeline":aggregate_features(features,champion,role)}
     params={"p":platform.value,"champion":champion,"role":role,
             "since":int((datetime.now(timezone.utc).timestamp()-30*86400)*1000)}
     try:
@@ -676,9 +685,13 @@ async def champion_builds(champion: str=Query(min_length=1,max_length=40),
                 ORDER BY (stats->>'started_at')::bigint DESC LIMIT 300
             """),params)
             archive_matches=[unpack_archive(bytes(row[0])) for row in archived]
+            extracted=await session.execute(text("""SELECT match_id,features FROM collector_timeline_features WHERE platform=:p AND patch=:patch AND started_at>=:since AND parser_version=:version
+                AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(features)='array' THEN features ELSE '[]'::jsonb END) v WHERE lower(v->>'champion')=lower(:champion) AND (:role='ALL' OR v->>'role'=:role))
+                ORDER BY started_at DESC LIMIT 1000"""),{**params,"version":PARSER_VERSION})
+            timeline_stats=aggregate_features([(row[0],row[1]) for row in extracted],champion,role)
         # Prefer full archived payloads; then fill from cache and history. De-duplicate by match ID.
         return {"champion":champion,"platform":platform.value,"role":role,"source":"stored_matches","patch":selected,"available_patches":available,
-                **summarize([m for m in archive_matches if m]+matches,champion,role)}
+                **summarize([m for m in archive_matches if m]+matches,champion,role),"timeline":timeline_stats}
     except (SQLAlchemyError,OSError):
         logger.exception("Не удалось получить наборы предметов")
         raise HTTPException(503,"Статистика сборок недоступна: проверьте базу") from None

@@ -215,3 +215,6 @@
 
 .status[data-status=open] { color:#68e8ba;background:#1c3a31; }.status[data-status=consumed] { color:#b7c9ff;background:#283752; }.status[data-status=blocked] { color:#f2c27a;background:#493b29; }
 @media(max-width:600px){ .mobileRows .rowActions > .actions > .btn,.mobileRows .rowActions > .actions > .secondary,.mobileRows .rowActions > .actions > .danger { flex:1 1 43%;padding:10px 8px; } }
+
+.orderedItems,.skillSequence { display:flex;flex-wrap:wrap;gap:12px;margin-top:12px; }.orderedItems>div { display:grid;gap:5px;flex:0 1 auto;min-width:0; }.orderedItems>div>small { color:#b4bece;font-size:12px; }.skillSequence span { display:grid;place-items:center;width:34px;height:34px;border:1px solid #405064;background:#1a2934;border-radius:7px;color:#68e8ba;font-weight:700; }
+@media(max-width:600px){ .orderedItems { gap:8px; }.orderedItems>div { flex:1 1 28%; }.orderedItems .equipmentItem { align-items:flex-start;flex-direction:column; }.skillSequence { gap:7px; } }

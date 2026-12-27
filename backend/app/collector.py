@@ -18,6 +18,8 @@ from sqlalchemy import text
 from app.database import SessionLocal
 from app import demo
 from app.lol import PLATFORMS, ensure_collector_tables, match_player_ids, normalize_match, pack_collector_match, save_players
+from app.analytics_patch import normalize_patch
+from app.purchase_features import sampled,parse_timeline,PARSER_VERSION
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -32,6 +34,42 @@ DELAY = max(3.0, float(os.getenv("COLLECTOR_DELAY_SECONDS", "3")))
 MAX_PLAYERS = max(1,int(os.getenv("COLLECTOR_MAX_PLAYERS","5000")))
 MATCH_TARGET = max(1,int(os.getenv("COLLECTOR_MATCH_TARGET","10000")))
 DAILY_REQUESTS = max(1,int(os.getenv("COLLECTOR_DAILY_REQUESTS","15000")))
+TIMELINE_PERCENT=max(0,min(100,int(os.getenv("COLLECTOR_TIMELINE_PERCENT","25"))))
+_items_cache={}
+
+async def patch_items(version):
+    patch=normalize_patch(version)
+    if patch in ("unknown","DEMO"):return None
+    old=_items_cache.get(patch)
+    if old and (old[1] is not None or time.monotonic()-old[0]<900):return old[1]
+    result=None
+    # No Riot API header on the Data Dragon client.
+    try:
+        async with httpx.AsyncClient(timeout=12) as dd:
+            base="https://ddragon.leagueoflegends.com"
+            response=await dd.get(base+"/api/versions.json");response.raise_for_status()
+            versions=response.json();chosen=next((x for x in versions if isinstance(x,str) and x.startswith(patch+".")),None)
+            if chosen:
+                response=await dd.get(base+"/cdn/"+quote(chosen,safe="")+"/data/en_US/item.json");response.raise_for_status()
+                values=response.json().get("data");result=values if isinstance(values,dict) else None
+    except (httpx.HTTPError,ValueError,TypeError,AttributeError):
+        log.warning("Patch item resources unavailable; skipping timeline for this patch")
+    _items_cache[patch]=(time.monotonic(),result);return result
+
+async def collect_timeline(riot,routing,match_id,info):
+    if info.get("queueId")!=420 or not sampled(match_id,TIMELINE_PERCENT):return
+    patch=normalize_patch(info.get("gameVersion"));items=await patch_items(info.get("gameVersion"))
+    if not items or not isinstance(info.get("gameStartTimestamp"),int):return
+    try:
+        timeline=await riot.get(routing,f"/lol/match/v5/matches/{quote(match_id,safe='')}/timeline")
+        features=parse_timeline(info,timeline,items)
+        if features:
+            async with SessionLocal.begin() as session:
+                await session.execute(text("""INSERT INTO collector_timeline_features(platform,match_id,patch,started_at,parser_version,features)
+                    VALUES (:p,:id,:patch,:started,:version,CAST(:features AS jsonb)) ON CONFLICT(platform,match_id) DO UPDATE SET patch=EXCLUDED.patch,started_at=EXCLUDED.started_at,parser_version=EXCLUDED.parser_version,features=EXCLUDED.features,collected_at=now()"""),
+                    {"p":PLATFORM,"id":match_id,"patch":patch,"started":info["gameStartTimestamp"],"version":PARSER_VERSION,"features":json.dumps(features,ensure_ascii=False,separators=(",",":"))})
+    except (httpx.HTTPError,ValueError,TypeError,KeyError,AttributeError):
+        log.warning("Optional timeline could not be processed")
 
 
 def cooldown_days(empty_scans):
@@ -201,6 +239,7 @@ async def collect_player(riot, routing, puuid, remaining):
             continue
         normalized = normalize_match(match_id, info, puuid)
         payload, stats = pack_collector_match(normalized)
+        new=False
         async with SessionLocal.begin() as session:
             insert=await session.execute(text("""
                 INSERT INTO collector_match_archive (platform, match_id, payload, stats)
@@ -208,8 +247,9 @@ async def collect_player(riot, routing, puuid, remaining):
             """), {"p": PLATFORM, "id": match_id, "payload": payload,
                     "stats": json.dumps(stats, ensure_ascii=False, separators=(",", ":"))})
             if insert.scalar_one_or_none():
-                new_matches+=1
+                new=True;new_matches+=1
                 remaining-=1
+        if new:await collect_timeline(riot,routing,match_id,info)
         # Other participants count toward statistics, not the background seed queue.
         await save_players(match_player_ids(participants), PLATFORM)
     await finish_player(puuid,new_matches)
