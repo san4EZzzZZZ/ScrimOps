@@ -7,8 +7,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, or_, and_
 from .auth import DB, Reader, Writer
-from .models import Scrim, Proposal, Report, Team, Membership, User, ScrimShift, now
-from .teams import get_team, captain, alert
+from .models import Scrim, Proposal, Report, Team, Membership, User, ScrimShift, ScrimResolution, now
+from .teams import get_team, captain, require_role, team_role, alert
 
 router = APIRouter(prefix="/api/v1/scrims", tags=["Скримы"])
 
@@ -70,12 +70,18 @@ def opponent(scrim: Scrim, team_id: str) -> str:
     raise HTTPException(403, "Команда не участвует в скриме")
 
 
-async def locked_scrim(db: DB, id: str, team_id: str, user: User) -> Scrim:
+async def locked_scrim(db: DB, id: str, team_id: str, user: User, schedule:bool=True) -> Scrim:
     item = await db.scalar(select(Scrim).where(Scrim.id == id).with_for_update())
     if not item:
         raise HTTPException(404, "Скрим не найден")
-    opponent(item, team_id)
-    await captain(db, team_id, user)
+    other=opponent(item,team_id)
+    if schedule:
+        await require_role(db,team_id,user,{"captain","manager"})
+        counterparty=await get_team(db,other)
+        if await team_role(db,counterparty,user) in ("captain","manager"):
+            raise HTTPException(403,"Нельзя согласовывать встречу от обеих сторон")
+    else:
+        await captain(db,team_id,user)
     return item
 
 
@@ -113,7 +119,9 @@ async def render(db: DB, s: Scrim) -> dict:
     reports = (await db.scalars(select(Report).where(Report.scrim_id == s.id))).all()
     proposals = (await db.scalars(select(Proposal).where(Proposal.scrim_id == s.id).order_by(Proposal.version))).all()
     shift = await db.get(ScrimShift, s.id)
-    return {"reschedule": {"team_id":shift.team_id,"starts_at":shift.starts_at,"duration_minutes":shift.duration_minutes} if shift else None,
+    resolution=await db.get(ScrimResolution,s.id)
+    return {"resolution":{"score_a":resolution.score_a,"score_b":resolution.score_b,"reason":resolution.reason,"created_at":resolution.created_at} if resolution else None,
+            "reschedule": {"team_id":shift.team_id,"starts_at":shift.starts_at,"duration_minutes":shift.duration_minutes} if shift else None,
             "id": s.id, "team_a": {"id": a.id,"name": a.name}, "team_b": {"id": b.id,"name": b.name},
             "status": s.status,"best_of": s.best_of,"starts_at": s.starts_at,"duration_minutes": s.duration_minutes,
             "proposed_by": s.proposed_by,"version": s.version,"score_a": s.score_a,"score_b": s.score_b,
@@ -131,8 +139,10 @@ async def scrims(db: DB, user: Reader):
 
 @router.post("", status_code=201)
 async def propose(body: CreateScrim, db: DB, user: Writer):
-    a = await captain(db, body.team_id, user)
-    b = await get_team(db, body.opponent_id)
+    a = await require_role(db,body.team_id,user,{"captain","manager"})
+    b = await get_team(db,body.opponent_id)
+    if await team_role(db,b,user) in ("captain","manager"):
+        raise HTTPException(403,"Нельзя согласовывать встречу от обеих сторон")
     if a.id == b.id or a.captain_id == b.captain_id:
         raise HTTPException(422, "Выберите другую команду с другим капитаном")
     if a.platform != b.platform:
@@ -228,7 +238,7 @@ async def counter(scrim_id: str, body: Counter, db: DB, user: Writer):
 
 @router.post("/{scrim_id}/reports")
 async def report(scrim_id: str, body: SubmitScore, db: DB, user: Writer):
-    s = await locked_scrim(db,scrim_id,body.team_id,user)
+    s = await locked_scrim(db,scrim_id,body.team_id,user,schedule=False)
     a,b = (body.wins_for,body.wins_against) if body.team_id==s.team_a_id else (body.wins_against,body.wins_for)
     if not valid_score(s.best_of,a,b):
         raise HTTPException(422, f"Некорректный счёт BO{s.best_of}")

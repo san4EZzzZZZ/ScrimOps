@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { api, useData, POSITIONS, type Account, type Team, type Listing, type Invitation, type Position } from './api';
+import { api, useData, POSITIONS, TEAM_ROLES, canRecruit, type Account, type Team, type Listing, type Invitation, type Position } from './api';
 import { Hero, Tabs, Empty, Field, ServerSelect, PositionSelect, TeamSelect, Message, FormActions, DataRows, Status, useAction, formData, str } from './components';
 import s from './platform.module.css';
 
@@ -13,10 +13,12 @@ function TeamDetail({team,user,manage=false,onRefresh}:{team:Team;user?:Account|
   const isCaptain=team.captain_id===user?.id;
   async function apply(e:FormEvent<HTMLFormElement>){const f=formData(e);if(!user)return;await a.run(()=>api('/teams/'+team.id+'/applications',{method:'POST',csrf:user.csrf,body:{position:str(f,'position'),note:str(f,'note')}}),'Заявка отправлена')}
   async function remove(id:string){if(!user||!window.confirm('Исключить участника из команды?'))return;if(await a.run(()=>api('/teams/'+team.id+'/members/'+id,{method:'DELETE',csrf:user.csrf}),'Участник исключён'))onRefresh?.()}
+  async function assign(id:string,role:string){if(!user)return;if(await a.run(()=>api('/teams/'+team.id+'/members/'+id+'/role',{method:'PATCH',csrf:user.csrf,body:{role}}),'Роль обновлена'))onRefresh?.()}
   async function leave(){if(!user||!window.confirm('Покинуть команду?'))return;if(await a.run(()=>api('/teams/'+team.id+'/leave',{method:'POST',csrf:user.csrf}),'Ты покинул команду'))onRefresh?.()}
   return <section className={s.rowDetails}><h3>{team.name}</h3><p className={s.note}>{team.description||'Описание пока не добавлено.'}</p><Message error={a.error} success={a.success}/>
-    <DataRows nameColumn="Игрок" columns={['Позиция','Роль']} rows={team.roster.map(r=>({id:r.user.id,name:r.user.handle,values:[role(r.position),r.role==='captain'?'Капитан':'Игрок'],action:manage&&isCaptain&&r.role!=='captain'?<button className={s.danger} disabled={a.busy} onClick={()=>remove(r.user.id)}>Исключить</button>:undefined}))}/>
+    <DataRows nameColumn="Игрок" columns={['Позиция','Роль']} rows={team.roster.map(r=>({id:r.user.id,name:r.user.handle,values:[role(r.position),TEAM_ROLES[r.role]||r.role],action:manage&&isCaptain&&r.role!=='captain'?<div className={s.actions}><select className={s.control} aria-label={'Роль '+r.user.handle} value={r.role} disabled={a.busy} onChange={e=>assign(r.user.id,e.target.value)}><option value='member'>Игрок</option><option value='manager'>Менеджер</option><option value='coach'>Тренер</option></select><button className={s.danger} disabled={a.busy} onClick={()=>remove(r.user.id)}>Исключить</button></div>:undefined}))}/>
     <p className={s.note}>Свободные позиции: {open(team)}</p>
+    {manage && joined && <a className={s.link} href="#team-training" onClick={()=>sessionStorage.setItem('scrimops-team-training',team.id)}>Тренерская команды →</a>}
     {manage && joined && !isCaptain && <button className={s.danger} disabled={a.busy} onClick={leave}>Покинуть команду</button>}
     {!manage&&!joined&&team.open_positions.length>0&&(user?<form className={s.fields} onSubmit={apply}><Field label="Открытая позиция"><PositionSelect positions={team.open_positions}/></Field><Field label="Сообщение капитану"><textarea name="note" maxLength={500}/></Field><FormActions busy={a.busy} submit="Подать заявку"/></form>:<a className={s.btn} href="#login">Войти, чтобы подать заявку</a>)}
   </section>;
@@ -27,7 +29,7 @@ export function CatalogPage({kind,user}:{kind:'players'|'teams';user:Account|nul
   const playerState=useData<Listing[]>(kind==='players'?'/listings?'+params:null,[]);
   const teamState=useData<Team[]>(kind==='teams'?'/teams?'+params:null,[]);
   const mine=useData<Team[]>(user?'/teams/me':null,[]);const a=useAction();
-  const captains=mine.data.filter(t=>t.captain_id===user?.id);
+  const captains=mine.data.filter(t=>canRecruit(t,user?.id));
   const selectedPlayer=playerState.data.find(p=>p.id===selected);const selectedTeam=teamState.data.find(t=>t.id===selected);
   const [inviteTeam,setInviteTeam]=useState('');const chosenTeam=captains.find(t=>t.id===inviteTeam);
   async function invite(e:FormEvent<HTMLFormElement>){const f=formData(e);const team=str(f,'team_id');if(!user||!selectedPlayer)return;
@@ -45,7 +47,7 @@ export function CatalogPage({kind,user}:{kind:'players'|'teams';user:Account|nul
         {kind==='teams'&&selectedTeam&&<TeamDetail team={selectedTeam} user={user}/>}
         {kind==='players'&&selectedPlayer&&<section className={s.rowDetails}><div className={s.formTitle}><h2>Анкета · {selectedPlayer.handle}</h2><button className={s.secondary} onClick={()=>setSelected('')}>Закрыть</button></div><p className={s.note}>{selectedPlayer.riot_id?selectedPlayer.riot_id+' · указан вручную':'Riot ID не указан'}</p><p className={s.note}>{selectedPlayer.description||'Описание пока не добавлено.'}</p>
           {user&&selectedPlayer.id!==user.id?captains.length>0?<form className={s.fields} onSubmit={invite}><Field label="Команда"><TeamSelect teams={captains} value={inviteTeam} onChange={setInviteTeam}/></Field>
-            {chosenTeam&&chosenTeam.open_positions.length>0?<><Field label="Позиция"><PositionSelect positions={chosenTeam.open_positions}/></Field><FormActions busy={a.busy} submit="Пригласить в команду"/></>:<p className={s.note}>{chosenTeam?'Нет свободных позиций':'Выберите состав'}</p>}</form>:<a className={s.link} href="#my-teams">Создать команду, чтобы приглашать игроков →</a>:!user?<a className={s.btn} href="#login">Войти, чтобы пригласить</a>:null}
+            {chosenTeam&&chosenTeam.open_positions.length>0?<><Field label="Позиция"><PositionSelect positions={chosenTeam.open_positions}/></Field><FormActions busy={a.busy} submit="Пригласить в команду"/></>:<p className={s.note}>{chosenTeam?'Нет свободных позиций':'Выберите состав'}</p>}</form>:<a className={s.link} href="#my-teams">Нужны права капитана или менеджера, чтобы приглашать игроков →</a>:!user?<a className={s.btn} href="#login">Войти, чтобы пригласить</a>:null}
         </section>}
       </div>
       <aside className={s.filters}><h2>Фильтры</h2><div className={s.fields}>

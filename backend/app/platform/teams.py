@@ -95,6 +95,24 @@ async def captain(db: DB, team_id: str, user: User, lock: bool = False) -> Team:
     return team
 
 
+async def team_role(db: DB, team: Team, user: User) -> str | None:
+    if team.captain_id == user.id:
+        return "captain"
+    m=await db.get(Membership,(team.id,user.id))
+    return m.role if m else None
+
+
+async def require_role(db:DB,team_id:str,user:User,roles:set[str],lock:bool=False)->Team:
+    team=await get_team(db,team_id,lock)
+    if await team_role(db,team,user) not in roles:
+        raise HTTPException(403,"Недостаточно полномочий в выбранной команде")
+    return team
+
+
+def recruiter_teams(user: User):
+    return select(Membership.team_id).where(Membership.user_id==user.id,Membership.role.in_(["captain","manager"]))
+
+
 @router.get("/listings/me")
 async def my_listing(db: DB, user: Reader):
     item = await db.get(Listing, user.id)
@@ -174,7 +192,7 @@ async def invite_json(db: DB, item: Invitation) -> dict:
 
 @router.post("/teams/{team_id}/invitations", status_code=201)
 async def invite(team_id: str, body: InviteInput, db: DB, user: Writer):
-    team = await captain(db, team_id, user, lock=True)
+    team = await require_role(db,team_id,user,{"captain","manager"},lock=True)
     if await db.get(User, body.user_id) is None:
         raise HTTPException(404, "Игрок не найден")
     if await db.get(Membership, (team.id, body.user_id)):
@@ -196,7 +214,7 @@ async def invite(team_id: str, body: InviteInput, db: DB, user: Writer):
 @router.get("/invitations")
 async def invitations(db: DB, user: Reader):
     stmt = select(Invitation).join(Team, Team.id == Invitation.team_id).where(
-        (Invitation.user_id == user.id) | (Team.captain_id == user.id))
+        (Invitation.user_id == user.id) | (Invitation.team_id.in_(recruiter_teams(user))))
     rows = (await db.scalars(stmt.order_by(Invitation.created_at.desc()).limit(100))).all()
     return [await invite_json(db, item) for item in rows]
 
@@ -282,7 +300,7 @@ async def apply_to_team(team_id: str, body: ApplicationInput, db: DB, user: Writ
 @router.get("/applications")
 async def applications(db: DB,user: Reader):
     stmt=select(Application).join(Team,Team.id==Application.team_id).where(
-        (Application.user_id==user.id)|(Team.captain_id==user.id))
+        (Application.user_id==user.id)|(Application.team_id.in_(recruiter_teams(user))))
     rows=(await db.scalars(stmt.order_by(Application.created_at.desc()).limit(100))).all()
     return [await application_json(db,item) for item in rows]
 
@@ -292,7 +310,7 @@ async def answer_application(application_id: str, body: AnswerInput, db: DB,user
     item=await db.scalar(select(Application).where(Application.id==application_id).with_for_update())
     if not item:
         raise HTTPException(404,"Заявка не найдена")
-    team=await captain(db,item.team_id,user,lock=True)
+    team=await require_role(db,item.team_id,user,{"captain","manager"},lock=True)
     desired="accepted" if body.accept else "declined"
     if item.status==desired:
         return await application_json(db,item)
@@ -337,3 +355,20 @@ async def leave_team(team_id: str,db: DB,user: Writer):
     alert(db,team.captain_id,f"{user.display_name} покинул состав {team.name}","#my-teams")
     await db.commit()
     return {"ok":True}
+
+
+class RoleInput(BaseModel):
+    role: Literal["member","manager","coach"]
+
+
+@router.patch("/teams/{team_id}/members/{member_id}/role")
+async def assign_role(team_id:str,member_id:str,body:RoleInput,db:DB,user:Writer):
+    team=await captain(db,team_id,user,lock=True)
+    if member_id==team.captain_id:raise HTTPException(409,"Нельзя изменить права капитана")
+    member=await db.get(Membership,(team.id,member_id))
+    if member is None:raise HTTPException(404,"Участник не найден")
+    member.role=body.role
+    role_names={"member":"игрок","manager":"менеджер","coach":"тренер"}
+    alert(db,member_id,f"{team.name}: назначена роль {role_names[body.role]}","#my-teams")
+    await db.commit()
+    return await team_json(db,team)

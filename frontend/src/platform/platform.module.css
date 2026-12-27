@@ -159,3 +159,18 @@
 }
 
 .status[data-status=matched] { color:#68e8ba; background:#1c3a31; }
+
+.equipment { display:flex;align-items:flex-start;flex-wrap:wrap;gap:12px;margin-top:10px; }
+.equipmentItem { display:flex;align-items:center;gap:8px;min-width:0; }
+.equipmentItem img,.equipmentItem > span { display:grid;place-items:center;width:38px;height:38px;flex:0 0 38px;border:1px solid #394a5d;border-radius:7px;background:#1b2836;color:#68e8ba;font-size:11px; }
+.equipmentItem small { font-size:12px;color:#b4bece;min-width:0;max-width:106px;overflow-wrap:anywhere; }
+.buildRow { padding:16px 0; border-bottom:1px solid #384050;display:grid;grid-template-columns:minmax(0,1fr) 240px;gap:20px;align-items:center; }
+.buildMetrics { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:0; }
+.buildMetrics dt { color:#b4bece;font-size:12px;margin-bottom:5px; }
+.buildMetrics dd { margin:0;font-weight:700;font-size:14px; }
+@media(max-width:600px) {
+ .buildRow { display:block; padding:14px 0; }
+ .equipment { gap:10px; }
+ .equipmentItem img,.equipmentItem > span { width:34px;height:34px;flex-basis:34px; }
+ .buildMetrics { margin-top:12px; }
+}

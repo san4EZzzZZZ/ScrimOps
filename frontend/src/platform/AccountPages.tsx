@@ -30,12 +30,17 @@ export function AuthPage({signup,auth}:{signup:boolean;auth:AuthState}) {
 }
 export function NeedLogin({title}:{title:string}) {return <><Hero crumb="Аккаунт" title={title} description="Для этого раздела нужен аккаунт ScrimOps."/><Empty><a className={s.btn} href="#login">Войти</a><a className={s.link} href="#signup">Создать аккаунт</a></Empty></>}
 export function AccountPage({auth}:{auth:AuthState}) {
-  const a=useAction();const u=auth.user!;
+  const a=useAction();const u=auth.user!;const [passwordForm,setPasswordForm]=useState(false);
+  async function password(e:FormEvent<HTMLFormElement>){const f=formData(e);const ok=await a.run(async()=>{const next=str(f,'next');if(next!==str(f,'confirm'))throw new Error('Пароли не совпадают.');await auth.changePassword(str(f,'current'),next)},'Пароль изменён, прежние сессии отозваны.');if(ok)setPasswordForm(false)}
   return <><Hero crumb="Аккаунт" title={u.handle} description={u.email} action={<button className={s.secondary} disabled={a.busy} onClick={async()=>{if(await a.run(auth.logout))window.location.hash='#profile'}}>Выйти</button>}/>
-    <Message error={a.error}/>
+    <Message error={a.error} success={a.success}/>
     <div className={s.teamsGrid}>
-      {[['Игровые профили','#game-accounts','Сохранённые Riot ID без ложной отметки владения.'],['Моя анкета','#my-listing','Опубликуй позицию, ранг и доступность.'],['Мои команды','#my-teams','Создай состав или проверь участников.'],['Приглашения','#invitations','Входящие и отправленные приглашения.'],['Заявки','#applications','Мои заявки и решения капитанов.'],['Мои тренировки','#training','Личные цели и заметки по матчам.'],['Уведомления','#notifications','Изменения расписания и состава.']].map(([title,href,description])=><section className={s.panel} key={href}><h2>{title}</h2><p className={s.note}>{description}</p><a className={s.link} href={href}>Открыть →</a></section>)}
-    </div><section className={s.section}><h2>Игровой профиль</h2><p className={s.note}>Можно указать Riot ID в анкете. Это не подтверждение владения аккаунтом Riot; для такой отметки понадобится RSO.</p><a className={s.link} href="#game-accounts">Сохранённые игровые профили →</a></section>
+      {[['Игровые профили','#game-accounts','Сохранённые Riot ID без ложной отметки владения.'],['Моя анкета','#my-listing','Опубликуй позицию, ранг и доступность.'],['Мои команды','#my-teams','Создай состав или проверь участников.'],['Приглашения','#invitations','Входящие и отправленные приглашения.'],['Заявки','#applications','Мои заявки и решения капитанов.'],['Мои тренировки','#training','Личные цели и заметки по матчам.'],['Тренерская команды','#team-training','Командные задачи и сроки.'],['Уведомления','#notifications','Изменения расписания и состава.']].map(([title,href,description])=><section className={s.panel} key={href}><h2>{title}</h2><p className={s.note}>{description}</p><a className={s.link} href={href}>Открыть →</a></section>)}
+    </div>
+    {u.is_admin&&<section className={s.section}><h2>Оператор платформы</h2><a className={s.link} href="#disputes">Рассмотреть споры →</a></section>}
+    <section className={s.section}><h2>Безопасность</h2><button className={s.secondary} onClick={()=>setPasswordForm(v=>!v)}>{passwordForm?'Закрыть':'Изменить пароль'}</button>
+    {passwordForm&&<form className={s.panel+' '+s.fields+' '+s.formPanel+' '+s.section} onSubmit={password}><Field label="Текущий пароль"><input type="password" name="current" autoComplete="current-password" required/></Field><Field label="Новый пароль"><input type="password" name="next" minLength={10} maxLength={128} autoComplete="new-password" required/></Field><Field label="Повтор нового пароля"><input type="password" name="confirm" minLength={10} maxLength={128} autoComplete="new-password" required/></Field><FormActions busy={a.busy} submit="Сохранить новый пароль"/></form>}</section>
+    <section className={s.section}><h2>Игровой профиль</h2><p className={s.note}>Можно указать Riot ID в анкете. Это не подтверждение владения аккаунтом Riot; для такой отметки понадобится RSO.</p><a className={s.link} href="#game-accounts">Сохранённые игровые профили →</a></section>
   </>;
 }
 export function ListingPage({user}:{user:Account}) {

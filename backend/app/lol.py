@@ -587,3 +587,59 @@ async def match_timeline(match_id: str, platform: Platform=Platform.ru,
         frames=timeline.get("info",{}).get("frames",[]) if isinstance(timeline,dict) else []
         if not isinstance(frames,list):raise HTTPException(502,"Riot вернул некорректную временную шкалу")
         return make_timeline(match_id,participants,[f for f in frames if isinstance(f,dict)],player_puuid,"riot")
+
+
+@router.get("/champions/builds")
+async def champion_builds(champion: str=Query(min_length=1,max_length=40),
+                          platform: Platform=Platform.ru,
+                          role: str=Query("ALL",pattern="^(ALL|TOP|JUNGLE|MIDDLE|BOTTOM|UTILITY)$")):
+    from app.builds import summarize,unpack_archive
+    champion=champion.strip()
+    if not champion:raise HTTPException(422,"Укажите чемпиона")
+    if demo.enabled():
+        matches=demo.matches(demo.player("Raven","RU1")) if platform.value=="ru" else []
+        return {"champion":champion,"platform":platform.value,"role":role,"source":"demo",
+                **summarize(matches,champion,role)}
+    params={"p":platform.value,"champion":champion,"role":role,
+            "since":int((datetime.now(timezone.utc).timestamp()-30*86400)*1000)}
+    try:
+        async with SessionLocal.begin() as session:
+            await ensure_history(session);await ensure_profile_cache(session);await ensure_collector_tables(session)
+            raw=await session.execute(text("""
+                WITH all_matches AS (
+                    SELECT m AS match FROM player_match_history h
+                    CROSS JOIN LATERAL jsonb_array_elements(h.matches) m WHERE h.platform=:p
+                    UNION ALL
+                    SELECT m AS match FROM player_profile_cache c
+                    CROSS JOIN LATERAL jsonb_array_elements(c.data->'matches') m WHERE c.platform=:p
+                    UNION ALL
+                    SELECT c.data AS match FROM collector_matches c WHERE c.platform=:p
+                ), chosen AS (
+                    SELECT DISTINCT ON (match->>'id') match FROM all_matches
+                    WHERE match->>'id' IS NOT NULL AND match->>'queue_id'='420'
+                    AND (match->>'started_at') ~ '^[0-9]+$'
+                    AND (match->>'started_at')::bigint >= :since
+                    AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE
+                      WHEN jsonb_typeof(match->'participants')='array' THEN match->'participants' ELSE '[]'::jsonb END) v
+                      WHERE lower(v->>'champion')=lower(:champion) AND (:role='ALL' OR v->>'role'=:role))
+                    ORDER BY match->>'id'
+                )
+                SELECT match FROM chosen ORDER BY (match->>'started_at')::bigint DESC LIMIT 300
+            """),params)
+            matches=[row[0] for row in raw]
+            archived=await session.execute(text("""
+                SELECT payload FROM collector_match_archive WHERE platform=:p
+                AND stats->>'queue_id'='420' AND (stats->>'started_at') ~ '^[0-9]+$'
+                AND (stats->>'started_at')::bigint >= :since
+                AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE
+                   WHEN jsonb_typeof(stats->'participants')='array' THEN stats->'participants' ELSE '[]'::jsonb END) v
+                   WHERE lower(v->>'champion')=lower(:champion) AND (:role='ALL' OR v->>'role'=:role))
+                ORDER BY (stats->>'started_at')::bigint DESC LIMIT 300
+            """),params)
+            archive_matches=[unpack_archive(bytes(row[0])) for row in archived]
+        # Prefer full archived payloads; then fill from cache and history. De-duplicate by match ID.
+        return {"champion":champion,"platform":platform.value,"role":role,"source":"stored_matches",
+                **summarize([m for m in archive_matches if m]+matches,champion,role)}
+    except (SQLAlchemyError,OSError):
+        logger.exception("Не удалось получить наборы предметов")
+        raise HTTPException(503,"Статистика сборок недоступна: проверьте базу") from None

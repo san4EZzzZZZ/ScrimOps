@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, useRef } from 'react';
 
-export type Account = { id: string; handle: string; email: string; csrf: string };
+export type Account = { id: string; handle: string; email: string; csrf: string; is_admin: boolean };
 export type PublicUser = { id: string; handle: string };
 export type Position = 'TOP' | 'JUNGLE' | 'MIDDLE' | 'BOTTOM' | 'UTILITY';
 export type Team = {
@@ -16,6 +16,7 @@ export type Scrim = {
   id: string; team_a: TeamName; team_b: TeamName; status: string; best_of: number;
   starts_at: number; duration_minutes: number; proposed_by: string; version: number; score_a: number | null; score_b: number | null;
   reschedule: { team_id: string; starts_at: number; duration_minutes: number } | null;
+  resolution: { score_a:number; score_b:number; reason:string; created_at:number } | null;
   reports: { team_id: string; wins_a: number; wins_b: number; note: string }[];
   proposals: { version: number; team_id: string; starts_at: number; duration_minutes: number }[];
 };
@@ -40,7 +41,7 @@ export async function api<T>(path: string, options: { method?: string; body?: un
   return data as T;
 }
 export type AuthState = { user: Account | null; loading:boolean; login:(email:string,password:string)=>Promise<void>;
-  register:(email:string,handle:string,password:string)=>Promise<void>; logout:()=>Promise<void> };
+  register:(email:string,handle:string,password:string)=>Promise<void>; logout:()=>Promise<void>; changePassword:(current:string,next:string)=>Promise<void> };
 export function useAuth():AuthState {
   const [user,setUser]=useState<Account|null>(null);
   const [loading,setLoading]=useState(true);
@@ -48,7 +49,8 @@ export function useAuth():AuthState {
   const login=useCallback(async(email:string,password:string)=>{setUser(await api<Account>('/auth/login',{method:'POST',body:{email,password}}));},[]);
   const register=useCallback(async(email:string,handle:string,password:string)=>{setUser(await api<Account>('/auth/register',{method:'POST',body:{email,handle,password}}));},[]);
   const logout=useCallback(async()=>{await api('/auth/logout',{method:'POST',csrf:user?.csrf});setUser(null)},[user]);
-  return {user,loading,login,register,logout};
+  const changePassword=useCallback(async(current:string,next:string)=>{setUser(await api<Account>('/auth/password',{method:'POST',csrf:user?.csrf,body:{current_password:current,new_password:next}}))},[user]);
+  return {user,loading,login,register,logout,changePassword};
 }
 export function useData<T>(path:string|null, initial:T, pollMs=0) {
   const [data,setData]=useState<T>(initial);
@@ -78,3 +80,11 @@ export const POSITIONS:Record<Position,string>={TOP:'Топ',JUNGLE:'Лес',MID
 export const SERVERS=['ru','euw','eune','tr','na','br','lan','las','kr','jp','oce','sg','ph','tw','th','vn'];
 export const dateLabel=(epoch:number)=>new Date(epoch*1000).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
 export const STATUS:Record<string,string>={pending:'Ожидает ответа',confirmed:'Подтверждён',reported:'Ожидает счёта',matched:'Счёт согласован',waiting:'Отчётов нет',completed:'Завершён',disputed:'Спор',declined:'Отклонён',cancelled:'Отменён',accepted:'Принято',admitted:'Допущена',rejected:'Отклонена',withdrawn:'Отозвана',expired:'Истёк срок',registration:'Идёт набор',active:'Идут матчи'};
+
+export const TEAM_ROLES:Record<string,string>={captain:'Капитан',member:'Игрок',manager:'Менеджер',coach:'Тренер'};
+export function teamRole(team:Team,userId?:string):string|undefined {
+  if(!userId)return undefined;
+  return team.captain_id===userId?'captain':team.roster.find(m=>m.user.id===userId)?.role;
+}
+export function canRecruit(team:Team,userId?:string){return ['captain','manager'].includes(teamRole(team,userId)||'')}
+export function canSchedule(team:Team,userId?:string){return canRecruit(team,userId)}

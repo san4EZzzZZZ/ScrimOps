@@ -44,6 +44,7 @@ function MobileMenu({ accountName }: { accountName?: string }) {
             <Dialog.Close asChild><a href="#scrims">Скримы <span>Тренировки</span></a></Dialog.Close>
             <Dialog.Close asChild><a href="#tournaments">Турниры <span>Сетки</span></a></Dialog.Close>
             <Dialog.Close asChild><a href="#tiers">Рейтинги <span>Тир-лист чемпионов</span></a></Dialog.Close>
+            <Dialog.Close asChild><a href="#builds">Сборки <span>Наборы предметов</span></a></Dialog.Close>
             {accountName ? <>
               <Dialog.Close asChild><a href="#notifications">Уведомления</a></Dialog.Close>
               <Dialog.Close asChild><a href="#account">Мой аккаунт <span>{accountName}</span></a></Dialog.Close>

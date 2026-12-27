@@ -345,3 +345,96 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ,{"GAME_PROVIDER":"riot","RIOT_API_KEY":""}):
             r=await b.post("/api/v1/game-accounts",json={**body,"lookup":False})
             self.assertEqual(r.status_code,201,r.text);self.assertFalse(r.json()["verified"]);self.assertEqual(r.json()["source"],"manual")
+
+    async def test_delegated_roles_and_team_training_permissions(self):
+        cap,cu=await self.client("TeamBoss");manager,mu=await self.client("ManagerA")
+        coach,hu=await self.client("CoachA");outsider,ou=await self.client("OtherA")
+        competitor,eu=await self.client("EnemyA")
+        t=await self.team(cap,"Training team");opp=await self.team(competitor,"Competitor")
+        root=f"/api/v1/teams/{t['id']}"
+        for client,owner,position,role in ((manager,mu,"MIDDLE","manager"),(coach,hu,"UTILITY","coach")):
+            r=await cap.post(root+"/invitations",json={"user_id":owner["id"],"position":position})
+            self.assertEqual(r.status_code,201,r.text)
+            await client.post("/api/v1/invitations/"+r.json()["id"]+"/answer",json={"accept":True})
+            r=await cap.patch(root+f"/members/{owner['id']}/role",json={"role":role});self.assertEqual(r.status_code,200,r.text)
+        self.assertEqual((await manager.patch(root+f"/members/{hu['id']}/role",json={"role":"manager"})).status_code,403)
+        self.assertEqual((await coach.post(root+"/invitations",json={"user_id":ou["id"],"position":"BOTTOM"})).status_code,403)
+        self.assertEqual((await manager.post(root+"/invitations",json={"user_id":ou["id"],"position":"BOTTOM"})).status_code,201)
+        # Scheduling is delegated, score authorization is not.
+        r=await manager.post("/api/v1/scrims",json={"team_id":t["id"],"opponent_id":opp["id"],"starts_at":self.future,"duration_minutes":90,"best_of":3})
+        self.assertEqual(r.status_code,201,r.text);scrim=r.json()
+        path=f"/api/v1/scrims/{scrim['id']}"
+        r=await competitor.post(path+"/reply",json={"team_id":opp["id"],"expected_version":1,"action":"accept"})
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertEqual((await manager.post(path+"/reports",json={"team_id":t["id"],"expected_version":2,"wins_for":2,"wins_against":1})).status_code,403)
+        # Coach creates a task, a chosen member can complete it, others cannot.
+        path=root+"/training"
+        self.assertEqual((await outsider.get(path)).status_code,404)
+        self.assertEqual((await manager.post(path,json={"title":"Нельзя назначать"})).status_code,403)
+        r=await coach.post(path,json={"title":"Проверить фарм","assignee_id":mu["id"],"note":"После 15 минуты"})
+        self.assertEqual(r.status_code,201,r.text);task=r.json()["id"]
+        self.assertEqual(len((await manager.get(path)).json()),1)
+        self.assertEqual((await outsider.patch(path+"/"+task,json={"completed":True})).status_code,404)
+        self.assertEqual((await manager.patch(path+"/"+task,json={"completed":True})).json()["completed"],True)
+        self.assertEqual((await manager.delete(path+"/"+task)).status_code,403)
+        self.assertEqual((await coach.delete(path+"/"+task)).status_code,200)
+        # Revoke role and immediately disable further delegated actions.
+        await cap.patch(root+f"/members/{mu['id']}/role",json={"role":"member"})
+        self.assertEqual((await manager.post(root+"/invitations",json={"user_id":ou["id"],"position":"JUNGLE"})).status_code,403)
+
+    async def test_password_change_revokes_other_sessions(self):
+        c,u=await self.client("SecurityA")
+        other=httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test",headers=MARKER)
+        self.clients.append(other)
+        r=await other.post("/api/v1/auth/login",json={"email":"securitya@example.test","password":"a-test-password-123"})
+        self.assertEqual(r.status_code,200)
+        r=await c.post("/api/v1/auth/password",json={"current_password":"bad","new_password":"new-test-password-987"})
+        self.assertEqual(r.status_code,401)
+        r=await c.post("/api/v1/auth/password",json={"current_password":"a-test-password-123","new_password":"new-test-password-987"})
+        self.assertEqual(r.status_code,200,r.text);c.headers["X-CSRF-Token"]=r.json()["csrf"]
+        self.assertEqual((await other.get("/api/v1/auth/me")).status_code,401)
+        self.assertEqual((await c.get("/api/v1/auth/me")).status_code,200)
+        self.assertEqual((await other.post("/api/v1/auth/login",json={"email":"securitya@example.test","password":"a-test-password-123"})).status_code,401)
+        self.assertEqual((await other.post("/api/v1/auth/login",json={"email":"securitya@example.test","password":"new-test-password-987"})).status_code,200)
+
+    async def test_scrim_dispute_only_operator_can_resolve(self):
+        ca,_=await self.client("DisputeA");cb,_=await self.client("DisputeB");admin,u=await self.client("OperatorA")
+        a,b=await self.team(ca,"Disputed one"),await self.team(cb,"Disputed two")
+        self.assertEqual((await ca.get("/api/v1/admin/disputes")).status_code,403)
+        async with self.sessions() as db:
+            user=await db.get(User,u["id"]);user.is_admin=True;await db.commit()
+        r=await ca.post("/api/v1/scrims",json={"team_id":a["id"],"opponent_id":b["id"],"starts_at":self.future,"duration_minutes":60,"best_of":3})
+        path=f"/api/v1/scrims/{r.json()['id']}";id=r.json()["id"]
+        s=(await cb.post(path+"/reply",json={"team_id":b["id"],"expected_version":1,"action":"accept"})).json()
+        with patch("app.platform.scrims.now",return_value=s["starts_at"]+1):
+            r=await ca.post(path+"/reports",json={"team_id":a["id"],"expected_version":s["version"],"wins_for":2,"wins_against":1})
+            r=await cb.post(path+"/reports",json={"team_id":b["id"],"expected_version":r.json()["version"],"wins_for":2,"wins_against":1})
+        self.assertEqual(r.json()["status"],"disputed")
+        endpoint=f"/api/v1/admin/disputes/{id}/resolve"
+        body={"score_a":2,"score_b":1,"reason":"Учебная ручная проверка"}
+        self.assertEqual((await ca.post(endpoint,json=body)).status_code,403)
+        self.assertEqual(len((await admin.get("/api/v1/admin/disputes")).json()),1)
+        r=await admin.post(endpoint,json=body);self.assertEqual(r.status_code,200,r.text)
+        self.assertEqual(r.json()["status"],"completed")
+        self.assertEqual(r.json()["resolution"]["reason"],body["reason"])
+        self.assertEqual(len(r.json()["reports"]),2)
+        self.assertEqual((await admin.get("/api/v1/admin/disputes")).json(),[])
+        self.assertEqual((await admin.post(endpoint,json={**body,"score_a":1,"score_b":2})).status_code,409)
+
+    @unittest.skipUnless(os.getenv("SCRIMOPS_TEST_POSTGRES_URL"),"PostgreSQL JSONB test")
+    async def test_observed_builds_reads_real_postgres_archive(self):
+        import json
+        import time
+        from app.lol import ensure_collector_tables,pack_collector_match
+        m={"id":"RU_demo_1","queue_id":420,"duration_seconds":1800,"started_at":int(time.time()*1000),"participants":[
+                {"champion":"Ahri","champion_id":103,"role":"MIDDLE","win":True,"items":[6655,3020,4645,3157,0,0,3364]}]}
+        payload,stats=pack_collector_match(m)
+        async with self.sessions.begin() as db:
+            await ensure_collector_tables(db)
+            await db.execute(text("INSERT INTO collector_match_archive (platform,match_id,payload,stats) VALUES (:p,:id,:payload,CAST(:stats AS jsonb))"),
+                {"p":"ru","id":m["id"],"payload":payload,"stats":json.dumps(stats)})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test") as c:
+            with patch.dict(os.environ,{"GAME_PROVIDER":"riot"}), patch("app.lol.SessionLocal",self.sessions):
+                r=await c.get("/api/v1/lol/champions/builds?champion=Ahri&platform=ru&role=MIDDLE")
+                self.assertEqual(r.status_code,200,r.text);v=r.json();self.assertEqual(v["source"],"stored_matches")
+                self.assertEqual(v["observations"],1);self.assertEqual(v["sets"][0]["item_ids"],[3020,3157,4645,6655])

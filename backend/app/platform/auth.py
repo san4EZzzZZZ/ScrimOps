@@ -87,7 +87,7 @@ def user_public(user: User) -> dict:
 
 
 def user_private(user: User, session: Session) -> dict:
-    return {**user_public(user), "email": user.email, "csrf": session.csrf}
+    return {**user_public(user), "email": user.email, "csrf": session.csrf, "is_admin": user.is_admin}
 
 
 async def create_session(db: AsyncSession, user: User, response: Response, old_token: str | None = None):
@@ -124,7 +124,7 @@ def current_user(auth: Auth) -> User:
 
 def writable_user(auth: Auth, x_csrf_token: Annotated[str | None, Header()] = None,
                   x_scrimops_request: Annotated[str | None, Header()] = None) -> User:
-    if x_scrimops_request != "1" or not x_csrf_token or not compare_digest(x_csrf_token, auth[1].csrf):
+    if x_scrimops_request != "1" or not x_csrf_token or not compare_digest(x_csrf_token.encode(), auth[1].csrf.encode()):
         raise HTTPException(403, "Недействительный защитный токен")
     return auth[0]
 
@@ -154,7 +154,7 @@ async def login(body: Login, request: Request, response: Response, db: DB,
     email = body.email.strip().casefold()
     _limit("login-ip:" + (request.client.host if request.client else "unknown"), 30)
     _limit("login-user:" + email)
-    user = await db.scalar(select(User).where(User.email == email))
+    user = await db.scalar(select(User).where(User.email == email).with_for_update())
     valid = await run_in_threadpool(hasher.verify, body.password, user.password_hash if user else _dummy_hash)
     if user is None or not valid:
         raise HTTPException(401, "Неверная почта или пароль")
@@ -173,3 +173,20 @@ async def logout(response: Response, db: DB, auth: Auth, user: Writer):
     response.delete_cookie(COOKIE, path="/", httponly=True, samesite="lax",
                            secure=os.getenv("COOKIE_SECURE", "0") == "1")
     return {"ok": True}
+
+class ChangePassword(BaseModel):
+    current_password: str = Field(min_length=1,max_length=128)
+    new_password: str = Field(min_length=10,max_length=128)
+
+
+@router.post("/password")
+async def change_password(body:ChangePassword,response:Response,db:DB,user:Writer):
+    _limit("change-password:"+user.id,5)
+    locked=await db.scalar(select(User).where(User.id==user.id).with_for_update())
+    if not await run_in_threadpool(hasher.verify,body.current_password,locked.password_hash):
+        raise HTTPException(401,"Текущий пароль неверен")
+    if body.current_password==body.new_password:
+        raise HTTPException(422,"Новый пароль должен отличаться от текущего")
+    locked.password_hash=await run_in_threadpool(hasher.hash,body.new_password)
+    await db.execute(delete(Session).where(Session.user_id==locked.id))
+    return await create_session(db,locked,response)

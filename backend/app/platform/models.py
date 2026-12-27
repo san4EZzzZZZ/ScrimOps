@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from uuid import uuid4
-from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, UniqueConstraint, CheckConstraint, JSON, true
+from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, UniqueConstraint, CheckConstraint, JSON, true, false
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -25,6 +25,7 @@ class User(Base):
     handle: Mapped[str] = mapped_column(String(32), unique=True, index=True)
     display_name: Mapped[str] = mapped_column(String(32))
     password_hash: Mapped[str] = mapped_column(String(255))
+    is_admin: Mapped[bool] = mapped_column(Boolean,default=False,server_default=false())
     created_at: Mapped[int] = mapped_column(default=now)
 
 
@@ -233,4 +234,27 @@ class GameLink(Base):
     tag_key: Mapped[str] = mapped_column(String(24))
     puuid: Mapped[str | None] = mapped_column(String(128),nullable=True)
     source: Mapped[str] = mapped_column(String(12),default="manual")
+    created_at: Mapped[int] = mapped_column(default=now)
+
+
+class TeamTrainingTask(Base):
+    __tablename__ = "scrim_team_training"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    team_id: Mapped[str] = mapped_column(ForeignKey("scrim_teams.id"), index=True)
+    author_id: Mapped[str] = mapped_column(ForeignKey("scrim_users.id"))
+    assignee_id: Mapped[str | None] = mapped_column(ForeignKey("scrim_users.id"),nullable=True)
+    title: Mapped[str] = mapped_column(String(100))
+    note: Mapped[str] = mapped_column(Text, default="")
+    match_ref: Mapped[str] = mapped_column(String(100),default="")
+    due_at: Mapped[int | None] = mapped_column(nullable=True)
+    completed: Mapped[bool] = mapped_column(Boolean,default=False)
+    created_at: Mapped[int] = mapped_column(default=now)
+
+class ScrimResolution(Base):
+    __tablename__ = "scrim_resolutions"
+    scrim_id: Mapped[str] = mapped_column(ForeignKey("scrim_series.id"),primary_key=True)
+    resolver_id: Mapped[str] = mapped_column(ForeignKey("scrim_users.id"))
+    score_a: Mapped[int]
+    score_b: Mapped[int]
+    reason: Mapped[str] = mapped_column(Text)
     created_at: Mapped[int] = mapped_column(default=now)
