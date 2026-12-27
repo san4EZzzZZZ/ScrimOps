@@ -127,6 +127,24 @@ class ScrimSlot(Base):
     created_at: Mapped[int]=mapped_column(default=now)
 
 
+class PracticeQueueEntry(Base):
+    __tablename__="scrim_practice_queue"
+    team_id: Mapped[str]=mapped_column(ForeignKey("scrim_teams.id",ondelete="CASCADE"),primary_key=True)
+    run_id: Mapped[str]=mapped_column(String(36),unique=True)
+    created_by: Mapped[str]=mapped_column(ForeignKey("scrim_users.id"))
+    preferred_start: Mapped[int]
+    duration_minutes: Mapped[int]
+    best_of: Mapped[int]
+    status: Mapped[str]=mapped_column(String(16),index=True)
+    expires_at: Mapped[int]
+    pair_id: Mapped[str|None]=mapped_column(String(36),nullable=True,index=True)
+    peer_team_id: Mapped[str|None]=mapped_column(ForeignKey("scrim_teams.id"),nullable=True)
+    matched_start: Mapped[int|None]=mapped_column(nullable=True)
+    ready: Mapped[bool]=mapped_column(Boolean,default=False)
+    scrim_id: Mapped[str|None]=mapped_column(ForeignKey("scrim_series.id"),nullable=True)
+    updated_at: Mapped[int]=mapped_column(default=now,onupdate=now)
+
+
 class Proposal(Base):
     __tablename__ = "scrim_proposals"
     scrim_id: Mapped[str] = mapped_column(ForeignKey("scrim_series.id"), primary_key=True)

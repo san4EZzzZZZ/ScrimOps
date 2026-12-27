@@ -288,7 +288,7 @@ async def withdraw_invitation(invite_id:str,db:DB,user:Writer):
     return await invite_json(db,item)
 
 
-NOTICE_CATEGORIES={"team":("#invitations","#applications","#my-teams"),"scrim":("#scrims","#scrim-search","#calendar"),"tournament":("#tournaments",),"training":("#training","#team-training")}
+NOTICE_CATEGORIES={"team":("#invitations","#applications","#my-teams"),"scrim":("#scrims","#scrim-search","#practice-queue","#calendar"),"tournament":("#tournaments",),"training":("#training","#team-training")}
 
 @router.get("/notifications")
 async def notifications(db:DB,user:Reader,read:bool|None=None,category:Literal["team","scrim","tournament","training"]|None=None,limit:int=Query(100,ge=1,le=100),offset:int=Query(0,ge=0,le=5000)):

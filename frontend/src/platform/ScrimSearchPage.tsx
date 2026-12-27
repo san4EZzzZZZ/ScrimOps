@@ -5,7 +5,7 @@ import { ConfirmAction,type Confirmation } from './TeamPages';
 import s from './platform.module.css';
 
 type Slot={id:string;team_id:string;team_name:string;platform:string;starts_at:number;duration_minutes:number;best_of:number;status:string;scrim_id:string|null};
-const tabs=[{id:'scrim-search',title:'Поиск скрима'},{id:'scrims',title:'Мои скримы'},{id:'calendar',title:'Календарь'}];
+const tabs=[{id:'scrim-search',title:'Поиск скрима'},{id:'scrims',title:'Мои скримы'},{id:'practice-queue',title:'Очередь'},{id:'calendar',title:'Календарь'}];
 export function ScrimSearchPage({user}:{user:Account}) {
  const mine=useData<Team[]>('/teams/me',[]);const a=useAction();
  const [view,setView]=useState<'all'|'mine'>('all'),[platform,setPlatform]=useState(''),[format,setFormat]=useState(''),[day,setDay]=useState(''),[selected,setSelected]=useState(''),[creating,setCreating]=useState(false),[offering,setOffering]=useState(false),[page,setPage]=useState(0),[confirm,setConfirm]=useState<Confirmation|null>(null),[createdScrim,setCreatedScrim]=useState<{id:string}|null>(null);

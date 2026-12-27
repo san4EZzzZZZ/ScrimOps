@@ -12,6 +12,7 @@ from app import demo
 from app.platform.auth import router as auth_router
 from app.platform.teams import router as teams_router
 from app.platform.scrims import router as scrims_router
+from app.platform.practice_queue import router as practice_queue_router
 from app.platform.tournaments import router as tournaments_router
 from app.platform.training import router as training_router
 from app.platform.game_accounts import router as game_accounts_router
@@ -29,6 +30,7 @@ app.include_router(lol_router)
 app.include_router(auth_router)
 app.include_router(teams_router)
 app.include_router(scrims_router)
+app.include_router(practice_queue_router)
 app.include_router(tournaments_router)
 app.include_router(training_router)
 app.include_router(game_accounts_router)

@@ -382,6 +382,34 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         await cap.patch(root+f"/members/{mu['id']}/role",json={"role":"member"})
         self.assertEqual((await manager.post(root+"/invitations",json={"user_id":ou["id"],"position":"JUNGLE"})).status_code,403)
 
+    async def test_neutral_practice_queue_pair_ready_and_cancel(self):
+        a,ua=await self.client("QueueA");b,ub=await self.client("QueueB");c,uc=await self.client("QueueC")
+        ta=await self.team(a,"Queue A");tb=await self.team(b,"Queue B");tc=await self.team(c,"Queue C")
+        pa='/api/v1/practice-queue/'+ta['id'];pb='/api/v1/practice-queue/'+tb['id'];pc='/api/v1/practice-queue/'+tc['id']
+        join={'starts_at':self.future,'duration_minutes':90,'best_of':3}
+        with patch.dict(os.environ,{'GAME_PROVIDER':'riot'}):
+            self.assertEqual((await a.post(pa+'/join',json=join)).status_code,409)
+        with patch.dict(os.environ,{'GAME_PROVIDER':'demo'}):
+            if self.admin:responses=await asyncio.gather(a.post(pa+'/join',json=join),b.post(pb+'/join',json=join))
+            else:responses=[await a.post(pa+'/join',json=join),await b.post(pb+'/join',json=join)]
+            self.assertEqual([r.status_code for r in responses],[200,200],[r.text for r in responses])
+            qa=(await a.get(pa)).json();qb=(await b.get(pb)).json();self.assertEqual(qa['status'],'found');self.assertEqual(qb['status'],'found');self.assertEqual(qa['pair_id'],qb['pair_id'])
+            self.assertEqual((await c.get(pa)).status_code,404)
+            self.assertEqual((await c.post(pa+'/ready',json={'pair_id':qa['pair_id']})).status_code,403)
+            first=(await a.post(pa+'/ready',json={'pair_id':qa['pair_id']})).json();self.assertTrue(first['ready']);self.assertEqual(first['status'],'found');self.assertIsNone(first['scrim_id'])
+            second=(await b.post(pb+'/ready',json={'pair_id':qb['pair_id']})).json();self.assertEqual(second['status'],'confirmed');self.assertIsNotNone(second['scrim_id'])
+            self.assertEqual((await a.get(pa)).json()['scrim_id'],second['scrim_id'])
+            self.assertEqual((await a.get('/api/v1/scrims')).json()[0]['status'],'confirmed')
+            later={'starts_at':(datetime.now(timezone.utc)+timedelta(days=2)).isoformat(),'duration_minutes':90,'best_of':3}
+            await a.post(pa+'/join',json=later);await b.post(pb+'/join',json=later)
+            now_b=(await b.get(pb)).json();self.assertEqual(now_b['status'],'found')
+            self.assertEqual((await b.post(pb+'/cancel',json={'run_id':now_b['run_id']})).json()['status'],'cancelled')
+            self.assertEqual((await a.get(pa)).json()['status'],'searching')
+            self.assertEqual((await b.post(pb+'/ready',json={'pair_id':qb['pair_id']})).status_code,409)
+            now_a=(await a.get(pa)).json()
+            with patch('app.platform.practice_queue.now',return_value=now_a['expires_at']+1):
+                self.assertEqual((await a.get(pa)).json()['status'],'expired')
+
     async def test_coach_reports_and_notes_privacy(self):
         a,ua=await self.client("CoachCaptain")
         b,ub=await self.client("CoachPlayer")

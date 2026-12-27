@@ -49,7 +49,7 @@ export function ScrimsPage({user}:{user:Account}) {
   const filtered=data.data.filter(x=>filter==='all'||(filter==='active'?['pending','confirmed','reported'].includes(x.status):!['pending','confirmed','reported'].includes(x.status)));
   const sItem=data.data.find(x=>x.id===selected);
   return <><Hero crumb="Скримы" title="Мои скримы" description="Согласовывай тренировки и подтверждай результаты с соперником." action={captains.length>0?<button className={s.btn} onClick={()=>setCreating(v=>!v)}>Предложить скрим</button>:<a className={s.btn} href="#my-teams">Мои команды</a>}/>
-    <Tabs active="scrims" items={[{id:'scrim-search',title:'Поиск скрима'},{id:'scrims',title:'Мои скримы'},{id:'calendar',title:'Календарь'}]}/>
+    <Tabs active="scrims" items={[{id:'scrim-search',title:'Поиск скрима'},{id:'scrims',title:'Мои скримы'},{id:'practice-queue',title:'Очередь'},{id:'calendar',title:'Календарь'}]}/>
     <div className={s.filterTabs}>{([['all','Все'],['active','Предстоящие'],['history','История']] as const).map(([id,name])=><button key={id} onClick={()=>setFilter(id)} className={filter===id?s.btn:s.secondary}>{name}</button>)}</div><Message error={data.error||mine.error||a.error} success={a.success}/>
     {creating&&<form className={s.panel+' '+s.formPanel+' '+s.fields} onSubmit={propose}><h2>Предложение тренировки</h2>
       <div className={s.formGrid}><Field label="Моя команда"><TeamSelect teams={captains} value={teamId} onChange={setTeamId}/></Field><Field label="Соперник"><TeamSelect key={teamId} teams={opponents} name="opponent_id" placeholder={opponents.length?'Выбери соперника':'Нет команд на этом сервере'}/></Field>

@@ -4,6 +4,7 @@ import { AccountPage,AuthPage,ListingPage,NeedLogin,NotificationsPage } from './
 import { CatalogPage,MyTeamsPage,InvitationsPage,ApplicationsPage } from './TeamPages';
 import { ScrimsPage } from './ScrimPages';
 import { ScrimSearchPage } from './ScrimSearchPage';
+import { PracticeQueuePage,TeamResultsInfo } from './PracticeQueuePage';
 import { TournamentsPage } from './TournamentPages';
 import { TrainingPage } from './TrainingPage';
 import { GameAccountsPage } from './GameAccountsPage';
@@ -39,6 +40,8 @@ export function PlatformApp({view,auth,assets}:{view:PlatformView;auth:AuthState
   else if(view==='applications')content=<ApplicationsPage user={user}/>;
   else if(view==='scrims')content=<ScrimsPage user={user}/>;
   else if(view==='scrim-search')content=<ScrimSearchPage user={user}/>;
+  else if(view==='practice-queue')content=<PracticeQueuePage user={user}/>;
+  else if(view==='team-results')content=<TeamResultsInfo/>;
   else if(view==='training')content=<TrainingPage user={user}/>;
   else if(view==='game-accounts')content=<GameAccountsPage user={user}/>;
   else if(view==='team-training')content=<TeamTrainingPage user={user}/>;
