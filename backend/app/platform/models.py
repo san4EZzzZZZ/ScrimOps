@@ -422,3 +422,10 @@ class RiotSharedGate(Base):
 class RiotErasureKey(Base):
     __tablename__ = "riot_erasure_keys"
     digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+
+
+class RiotRegionGate(Base):
+    __tablename__="riot_region_gate"
+    region: Mapped[str] = mapped_column(String(16),primary_key=True)
+    next_at: Mapped[float] = mapped_column(Float,nullable=False,default=0)
+    cooldown_until: Mapped[float] = mapped_column(Float,nullable=False,default=0)

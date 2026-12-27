@@ -64,6 +64,7 @@ async def require_visible(keys, sessions=None):
 
 async def erase(subject, apply=False, sessions=None):
     from app.lol import ensure_collector_tables, ensure_history, ensure_profile_cache, ensure_player_catalog
+    from app.tier_store import ensure_tier_tables
     sessions = sessions or SessionLocal
     puuid = subject.get("puuid")
     name, tag = subject.get("game_name"), subject.get("tag_line")
@@ -74,6 +75,7 @@ async def erase(subject, apply=False, sessions=None):
     affected = set()
     async with sessions.begin() as db:
         await ensure_collector_tables(db)
+        await ensure_tier_tables(db)
         await ensure_history(db)
         await ensure_profile_cache(db)
         await ensure_player_catalog(db)
@@ -116,6 +118,18 @@ async def erase(subject, apply=False, sessions=None):
             counts["collector_queue"] = result.rowcount if apply else result.scalar_one()
         else:
             counts["collector_queue"] = 0
+        if isinstance(puuid,str) and puuid:
+            for table,column in (("collector_rank_snapshots","puuid"),("collector_pending","seed_puuid")):
+                stmt=text(f"DELETE FROM {table} WHERE {column}=:v" if apply else f"SELECT count(*) FROM {table} WHERE {column}=:v")
+                result=await db.execute(stmt,{"v":puuid});counts[table]=result.rowcount if apply else result.scalar_one()
+        counts["tier_snapshot_invalidated"]=0
+        # The projection rows cascade from the canonical archive. Never leave cached aggregates from erased matches.
+        for platform in {p for p,_ in affected}:
+            result=await db.execute(text("DELETE FROM tier_snapshot WHERE platform=:p" if apply else "SELECT count(*) FROM tier_snapshot WHERE platform=:p"),{"p":platform})
+            counts["tier_snapshot_invalidated"]+=result.rowcount if apply else result.scalar_one()
+            if apply:
+                for p,mid in affected:
+                    if p==platform:await db.execute(text("DELETE FROM collector_pending WHERE platform=:p AND match_id=:mid"),{"p":p,"mid":mid})
         links = select(GameLink)
         if puuid and name and tag:
             from sqlalchemy import or_

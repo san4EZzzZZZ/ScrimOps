@@ -175,7 +175,7 @@ def match_player_details(player):
 
 
 def normalize_match(match_id, info, puuid):
-    participant = next(p for p in info["participants"] if p["puuid"] == puuid)
+    participant = next(p for p in info["participants"] if p.get("puuid") == puuid)
     return {
         "id": match_id, "champion": participant.get("championName"),
         "champion_id": participant.get("championId"), "win": participant.get("win"),
@@ -253,54 +253,25 @@ from app.analytics_patch import choose_patch,normalize_patch,sql_patch
 PATCH_PATTERN="^(auto|unknown|DEMO|[0-9]{1,4}[.][0-9]{1,4})$"
 
 @router.get("/champions/tiers")
-async def champion_tiers(platform: Platform = Platform.ru,
-                         role: str = Query("ALL", pattern="^(ALL|TOP|JUNGLE|MIDDLE|BOTTOM|UTILITY)$"),patch:str=Query("auto",pattern=PATCH_PATTERN)):
+async def champion_tiers(platform: Platform=Platform.ru,
+                         role:str=Query("ALL",pattern="^(ALL|TOP|JUNGLE|MIDDLE|BOTTOM|UTILITY)$"),
+                         patch:str=Query("auto",pattern=PATCH_PATTERN),
+                         rank:str=Query("ALL",pattern="^(ALL|IRON|BRONZE|SILVER|GOLD|PLATINUM|EMERALD|DIAMOND|MASTER|GRANDMASTER|CHALLENGER|EMERALD_PLUS|DIAMOND_PLUS|MASTER_PLUS)$")):
+    from app.tier_engine import demo_tier_rows,score_rows,MIN_GAMES
+    from app.tier_store import read_tiers
     if demo.enabled():
-        matches = demo.matches(demo.player("Raven","RU1")) if platform.value == "ru" else []
-        matches = [m for m in matches if m["queue_id"]==420]
-        selected,available=choose_patch((m.get("game_version") for m in matches),patch)
-        matches=[m for m in matches if normalize_patch(m.get("game_version"))==selected]
-        return {"platform":platform.value,"role":role,"matches_analyzed":len(matches),"days":30,"min_games":TIER_MIN_GAMES,
-                "queue":"RANKED_SOLO_5x5","ban_sample":len(matches),"tiers":calculate_tiers(matches,role),"source":"demo","patch":selected,"available_patches":available}
+        rows=demo_tier_rows(rank) if platform.value=="ru" and patch in ("auto","DEMO") else []
+        return {"platform":platform.value,"role":role,"rank":rank,"patch":"DEMO" if patch in ("auto","DEMO") else patch,
+                "available_patches":["DEMO"] if platform.value=="ru" else [],"source":"demo",
+                "matches_analyzed":sum(r["games"] for r in rows)//10,"min_games":MIN_GAMES,
+                "observations":sum(r["games"] for r in rows if role=="ALL" or r["role"]==role),"tiers":score_rows(rows,role),"updated_at":None}
     try:
-        async with SessionLocal.begin() as session:
-            await ensure_history(session)
-            await ensure_profile_cache(session)
-            await ensure_collector_tables(session)
-            result = await session.execute(text("""
-                WITH all_matches AS (
-                    SELECT m AS match FROM player_match_history h
-                    CROSS JOIN LATERAL jsonb_array_elements(h.matches) AS m
-                    WHERE h.platform = :platform
-                    UNION ALL
-                    SELECT m AS match FROM player_profile_cache c
-                    CROSS JOIN LATERAL jsonb_array_elements(c.data->'matches') AS m
-                    WHERE c.platform = :platform
-                    UNION ALL
-                    SELECT c.data AS match FROM collector_matches c WHERE c.platform = :platform
-                    UNION ALL
-                    SELECT c.stats AS match FROM collector_match_archive c WHERE c.platform = :platform
-                )
-                SELECT DISTINCT ON (match->>'id') match FROM all_matches
-                WHERE match->>'id' IS NOT NULL
-                    AND match->>'queue_id' = '420'
-                    AND (match->>'started_at') ~ '^[0-9]+$'
-                    AND (match->>'started_at')::bigint >= :since
-                    AND (match->>'duration_seconds') ~ '^[0-9]+$'
-                    AND (match->>'duration_seconds')::int >= 300
-                ORDER BY match->>'id', CASE WHEN (match->>'game_version') ~ '^[0-9]+[.][0-9]+' THEN 0 ELSE 1 END, CASE WHEN jsonb_typeof(match->'bans') = 'array' THEN 0 ELSE 1 END
-            """), {"platform": platform.value,
-                     "since": int((datetime.now(timezone.utc).timestamp() - 30 * 86400) * 1000)})
-            matches = [row[0] for row in result]
-        selected,available=choose_patch((m.get("game_version") for m in matches),patch)
-        matches=[m for m in matches if normalize_patch(m.get("game_version"))==selected]
-        return {"platform": platform.value, "role": role, "matches_analyzed": len(matches),
-                "days": 30, "min_games": TIER_MIN_GAMES, "queue": "RANKED_SOLO_5x5", "source":"stored_matches", "patch":selected,"available_patches":available,
-                "ban_sample": sum(isinstance(m.get("bans"), list) for m in matches),
-                "tiers": calculate_tiers(matches, role)}
-    except (SQLAlchemyError, OSError):
-        logger.exception("Не удалось рассчитать тир-лист")
-        raise HTTPException(503, "Тир-лист временно недоступен: проверьте базу данных") from None
+        async with SessionLocal() as session:
+            data=await read_tiers(session,platform.value,patch,rank,role)
+        return {**data,"platform":platform.value,"role":role,"rank":rank,"queue":"RANKED_SOLO_5x5","source":"stored_matches"}
+    except (SQLAlchemyError,OSError):
+        logger.exception("Не удалось прочитать тир-лист")
+        raise HTTPException(503,"Тир-лист временно недоступен") from None
 
 
 async def ensure_collector_tables(session):
@@ -360,8 +331,8 @@ async def collector_status(platform: Platform = Platform.ru):
         async with SessionLocal.begin() as session:
             await ensure_collector_tables(session)
             result = await session.execute(text("""
-                SELECT ((SELECT count(*) FROM collector_matches WHERE platform=:platform) +
-                    (SELECT count(*) FROM collector_match_archive WHERE platform=:platform)) AS matches,
+                SELECT (SELECT count(*) FROM (SELECT match_id FROM collector_matches WHERE platform=:platform
+                    UNION SELECT match_id FROM collector_match_archive WHERE platform=:platform) ids) AS matches,
                     (SELECT count(*) FROM collector_queue WHERE platform=:platform) AS players,
                     (SELECT count(*) FROM collector_queue WHERE platform=:platform AND processed_at IS NOT NULL) AS processed,
                     (SELECT state FROM collector_progress WHERE platform=:platform) AS state,
@@ -382,7 +353,7 @@ async def player_suggestions(q: str = Query(min_length=2, max_length=64), platfo
 async def riot_get(client, host, path):
     from app.riot_gate import wait_for_slot,record_retry,GateBusy,GateUnavailable,retry_seconds,observe_limits
     try:
-        await wait_for_slot(SessionLocal)
+        await wait_for_slot(SessionLocal,host=host)
     except GateBusy as exc:
         raise HTTPException(429,"Локальная очередь запросов Riot занята",headers={"Retry-After":str(exc.seconds)}) from None
     except GateUnavailable:
@@ -391,7 +362,7 @@ async def riot_get(client, host, path):
         response = await client.get(f"https://{host}.api.riotgames.com{path}")
     except httpx.RequestError:
         raise HTTPException(502, "Не удалось связаться с Riot API") from None
-    try:await observe_limits(SessionLocal,response.headers)
+    try:await observe_limits(SessionLocal,response.headers,host=host)
     except GateUnavailable:raise HTTPException(503,"Контроль лимитов Riot недоступен") from None
     if response.status_code == 404:
         raise HTTPException(404, "Данные игрока не найдены на выбранном сервере")
@@ -401,7 +372,7 @@ async def riot_get(client, host, path):
         raise HTTPException(502, "Riot API отклонил ключ: проверьте RIOT_API_KEY")
     if response.status_code == 429:
         seconds=retry_seconds(response.headers.get("Retry-After"))
-        try:await record_retry(SessionLocal,seconds)
+        try:await record_retry(SessionLocal,seconds,host=host)
         except GateUnavailable:logger.warning("Could not persist Riot cooldown")
         raise HTTPException(429,"Превышен лимит запросов Riot API",headers={"Retry-After":str(seconds)})
     if not response.is_success:
@@ -623,24 +594,44 @@ async def match_timeline(match_id: str, platform: Platform=Platform.ru,
 @router.get("/champions/builds")
 async def champion_builds(champion: str=Query(min_length=1,max_length=40),
                           platform: Platform=Platform.ru,
-                          role: str=Query("ALL",pattern="^(ALL|TOP|JUNGLE|MIDDLE|BOTTOM|UTILITY)$"),patch:str=Query("auto",pattern=PATCH_PATTERN),opponent:str=Query("",max_length=40)):
+                          role: str=Query("ALL",pattern="^(ALL|TOP|JUNGLE|MIDDLE|BOTTOM|UTILITY)$"),patch:str=Query("auto",pattern=PATCH_PATTERN),opponent:str=Query("",max_length=40),rank:str=Query("ALL",pattern="^(ALL|IRON|BRONZE|SILVER|GOLD|PLATINUM|EMERALD|DIAMOND|MASTER|GRANDMASTER|CHALLENGER|EMERALD_PLUS|DIAMOND_PLUS|MASTER_PLUS)$")):
     from app.builds import summarize,unpack_archive,matchup_timelines
     from app.purchase_features import aggregate_features,PARSER_VERSION
+    from app.tier_store import indexed_build_matches
+    from app.tier_engine import rank_members,RANKS
     champion=champion.strip();opponent=opponent.strip()
     if not champion:raise HTTPException(422,"Укажите чемпиона")
     if demo.enabled():
         matches=demo.matches(demo.player("Raven","RU1")) if platform.value=="ru" else []
         selected,available=choose_patch((m.get("game_version") for m in matches),patch)
         matches=[m for m in matches if normalize_patch(m.get("game_version"))==selected]
+        # Fictional rank labels are stable in demo only; never used for live classification.
+        import hashlib
+        eligible_slots=None if rank=="ALL" else {
+            m["id"]:{i for i,_ in enumerate(m.get("participants",[])) if RANKS[int(hashlib.sha256((m["id"]+":"+str(i)).encode()).hexdigest()[:8],16)%len(RANKS)] in rank_members(rank)}
+            for m in matches}
         # Fictional timeline observations, explicitly separate from the final inventory.
-        features=[(m["id"],[{"champion":p.get("champion"),"role":p.get("role"),"win":p.get("win"),"starter":[1056,2003,2003],"completed":[6655,3020,4645,3157,3165],"skills":[1,3,2,1,1,4]} for p in m.get("participants",[])]) for m in matches if m.get("queue_id")==420]
-        return {"champion":champion,"platform":platform.value,"role":role,"opponent":opponent,"source":"demo","patch":selected,"available_patches":available,
-                **summarize(matches,champion,role,opponent),"timeline":aggregate_features(matchup_timelines(matches,features,champion,role,opponent),champion,role)}
+        features=[(m["id"],[{"champion":p.get("champion"),"role":p.get("role"),"win":p.get("win"),"starter":[1056,2003,2003],"completed":[6655,3020,4645,3157,3165],"skills":[1,3,2,1,1,4]} for i,p in enumerate(m.get("participants",[])) if eligible_slots is None or i in eligible_slots[m["id"]]]) for m in matches if m.get("queue_id")==420]
+        return {"champion":champion,"platform":platform.value,"role":role,"rank":rank,"opponent":opponent,"source":"demo","patch":selected,"available_patches":available,
+                **summarize(matches,champion,role,opponent,eligible_slots),"timeline":aggregate_features(matchup_timelines(matches,features,champion,role,opponent),champion,role)}
     params={"p":platform.value,"champion":champion,"role":role,
             "since":int((datetime.now(timezone.utc).timestamp()-30*86400)*1000)}
     try:
         async with SessionLocal.begin() as session:
             await ensure_history(session);await ensure_profile_cache(session);await ensure_collector_tables(session)
+            # Once the worker has projected archives, use exactly the same scope as tier lists.
+            has_projection=await session.scalar(text("SELECT to_regclass('tier_match') IS NOT NULL"))
+            if has_projection:
+                selected,available,selected_matches,slots,features=await indexed_build_matches(session,platform.value,patch,rank,champion,role)
+                if available or rank!="ALL":
+                    return {"champion":champion,"platform":platform.value,"role":role,"rank":rank,"opponent":opponent,
+                            "source":"stored_matches","patch":selected,"available_patches":available,
+                            **summarize(selected_matches,champion,role,opponent,slots),
+                            "timeline":aggregate_features(matchup_timelines(selected_matches,features,champion,role,opponent),champion,role)}
+            if rank!="ALL":
+                return {"champion":champion,"platform":platform.value,"role":role,"rank":rank,"opponent":opponent,
+                        "source":"stored_matches","patch":patch if patch!="auto" else "unknown","available_patches":[],
+                        **summarize([],champion,role,opponent),"timeline":aggregate_features([],champion,role)}
             versions=await session.execute(text("""WITH samples AS (
               SELECT m AS match FROM player_match_history h CROSS JOIN LATERAL jsonb_array_elements(h.matches) m WHERE h.platform=:p
               UNION ALL SELECT m AS match FROM player_profile_cache c CROSS JOIN LATERAL jsonb_array_elements(c.data->'matches') m WHERE c.platform=:p
@@ -689,7 +680,7 @@ async def champion_builds(champion: str=Query(min_length=1,max_length=40),
             all_matches=[m for m in archive_matches if m]+matches
             timeline_stats=aggregate_features(matchup_timelines(all_matches,[(row[0],row[1]) for row in extracted],champion,role,opponent),champion,role)
         # Prefer full archived payloads; then fill from cache and history. De-duplicate by match ID.
-        return {"champion":champion,"platform":platform.value,"role":role,"opponent":opponent,"source":"stored_matches","patch":selected,"available_patches":available,
+        return {"champion":champion,"platform":platform.value,"role":role,"rank":rank,"opponent":opponent,"source":"stored_matches","patch":selected,"available_patches":available,
                 **summarize(all_matches,champion,role,opponent),"timeline":timeline_stats}
     except (SQLAlchemyError,OSError):
         logger.exception("Не удалось получить наборы предметов")

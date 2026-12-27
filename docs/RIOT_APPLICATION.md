@@ -26,11 +26,11 @@ A small private prototype has been developed using FastAPI, PostgreSQL and React
 
 ## Evidence to attach
 
-- Source: https://github.com/san4EZzzZZZ/ScrimOps/tree/dot/riot-compliance (compliance candidate).
+- Source: https://github.com/san4EZzzZZZ/ScrimOps/tree/dot/data-collector (compliance and data pipeline candidate).
 - Desktop and mobile screenshots; ideally a short recording walking through real UI flows in the demonstration environment.
 - Public prototype URL: **not yet deployed**. Supply the actual accessible URL after a separate deployment decision; never invent one. If a reviewed prototype behind access controls is accepted, provide their requested review method, not account passwords.
 - Public data-handling/terms screens and Riot disclaimer are implemented. Actual owner details, contact, hosting, retention, privacy review and final review URL are still required; do not invent affiliations. See RIOT_COMPLIANCE.md.
-- Describe realistic traffic and bounds: one worker in the pilot, 15,000 daily worker request limit per configured region, 10,000 unique background matches in a rolling 30-day window, seed queue capped for new additions at 5,000. Interactive UI and worker share a conservative PostgreSQL request interval (1.3 seconds by default across all regions), including retries, and persist the Riot 429 cooldown. Validate against the actual approved per-app and per-method quotas before public launch. No production key or live rate tests have been performed.
+- Describe bounded traffic: one worker per explicitly configured platform, queues and request budgets shared conservatively by broad routing cluster (no quota multiplication across platform shards). Default worker budget 50,000 requests per routing group/day, base target 50,000 matches per platform/patch and upper coverage ceiling 150,000; rollout, volume and actual rate must be adjusted to approved quotas. League-V4 pages supply observed official rank near the match, never a reconstructed historic rank or player MMR. A normal match detail provides up to ten observations; only a deterministic 5% of new matches request optional timelines. Tiers are materialized from independent background samples, not profile views, and separated by region, rank, role and the latest four observed game patches. No real key or live rate measurements have been performed.
 
 ## Key handling and launch checklist
 

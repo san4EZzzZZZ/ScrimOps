@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import random
+import re
 import time
 from datetime import datetime, timezone
 from urllib.parse import quote
@@ -15,12 +16,15 @@ from urllib.parse import quote
 import httpx
 from sqlalchemy import text
 
-from app.database import SessionLocal
+from app.database import SessionLocal, engine
 from app import demo
 from app.riot_policy import public_match, deployment_errors
 from app.riot_erasure import is_suppressed, fingerprints, document_fingerprints, suppressed_keys
 from app.lol import PLATFORMS, ensure_collector_tables, match_player_ids, normalize_match, pack_collector_match, save_players
 from app.analytics_patch import normalize_patch
+from app.tier_store import ensure_tier_tables,store_rank_page,project_match,refresh_platform,available_patches
+from app.tier_engine import RANKS
+from app.riot_gate import route_group
 from app.purchase_features import sampled,parse_timeline,PARSER_VERSION
 from app.riot_gate import wait_for_slot,record_retry,retry_seconds,GateBusy,GateUnavailable,observe_limits
 
@@ -33,11 +37,18 @@ SEED_SOURCES = ([(tier, "IV") for tier in TIERS] +
                 [(tier, None) for tier in ("MASTER", "GRANDMASTER", "CHALLENGER")] +
                 [(tier, division) for division in DIVISIONS[1:] for tier in TIERS])
 PLATFORM = os.getenv("COLLECTOR_PLATFORM", "ru").lower()
-DELAY = max(3.0, float(os.getenv("COLLECTOR_DELAY_SECONDS", "3")))
+DELAY = max(0.0, min(60.0,float(os.getenv("COLLECTOR_DELAY_SECONDS","0"))))
+HISTORY_DAYS=max(1,min(30,int(os.getenv("COLLECTOR_HISTORY_DAYS","14"))))
+LIST_COUNT=max(10,min(100,int(os.getenv("COLLECTOR_LIST_COUNT","50"))))
+DISCOVERY_EVERY=max(1,int(os.getenv("COLLECTOR_DISCOVERY_EVERY","8")))
+SNAPSHOT_SECONDS=max(60,int(os.getenv("COLLECTOR_TIER_REFRESH_SECONDS","300")))
 MAX_PLAYERS = max(1,int(os.getenv("COLLECTOR_MAX_PLAYERS","5000")))
-MATCH_TARGET = max(1,int(os.getenv("COLLECTOR_MATCH_TARGET","10000")))
-DAILY_REQUESTS = max(1,int(os.getenv("COLLECTOR_DAILY_REQUESTS","15000")))
-TIMELINE_PERCENT=max(0,min(100,int(os.getenv("COLLECTOR_TIMELINE_PERCENT","25"))))
+MATCH_TARGET = max(1,int(os.getenv("COLLECTOR_MATCH_TARGET","50000")))
+MAX_PATCH_MATCHES=max(MATCH_TARGET,int(os.getenv("COLLECTOR_MAX_MATCHES_PER_PATCH","150000")))
+RANK_TARGET=max(0,int(os.getenv("COLLECTOR_RANK_OBSERVATIONS","10000")))
+HIGH_RANK_TARGET=max(0,int(os.getenv("COLLECTOR_HIGH_RANK_OBSERVATIONS","3000")))
+DAILY_REQUESTS = max(1,int(os.getenv("COLLECTOR_DAILY_REQUESTS","50000")))
+TIMELINE_PERCENT=max(0,min(100,int(os.getenv("COLLECTOR_TIMELINE_PERCENT","5"))))
 _items_cache={}
 
 async def patch_items(version):
@@ -83,30 +94,49 @@ async def init_policy():
     # Add scheduling columns without deleting any of the existing archive or queue.
     async with SessionLocal.begin() as session:
         await ensure_collector_tables(session)
+        await ensure_tier_tables(session)
         await session.execute(text("ALTER TABLE collector_queue ADD COLUMN IF NOT EXISTS next_check_at TIMESTAMPTZ"))
         await session.execute(text("ALTER TABLE collector_queue ADD COLUMN IF NOT EXISTS empty_scans INTEGER NOT NULL DEFAULT 0"))
+        await session.execute(text("ALTER TABLE collector_queue ADD COLUMN IF NOT EXISTS last_discovery_at BIGINT"))
+        await session.execute(text("ALTER TABLE collector_queue ADD COLUMN IF NOT EXISTS seed_tier TEXT"))
+        await session.execute(text("ALTER TABLE collector_progress ADD COLUMN IF NOT EXISTS player_cursor INTEGER NOT NULL DEFAULT 0"))
+        await session.execute(text("CREATE INDEX IF NOT EXISTS ix_seed_due ON collector_queue(platform,next_check_at,processed_at)"))
         await session.execute(text("""CREATE TABLE IF NOT EXISTS collector_daily_requests (
             platform TEXT NOT NULL, utc_day DATE NOT NULL, requests INTEGER NOT NULL,
             PRIMARY KEY (platform, utc_day))"""))
 
 
-async def reserve_request():
+async def reserve_request(host=None):
     # Includes retries and persists across restarts. Applies to this worker, not interactive API.
     async with SessionLocal.begin() as session:
         result=await session.execute(text("""INSERT INTO collector_daily_requests (platform,utc_day,requests)
             VALUES (:p,(now() AT TIME ZONE 'UTC')::date,1)
             ON CONFLICT (platform,utc_day) DO UPDATE SET requests=collector_daily_requests.requests+1
-            WHERE collector_daily_requests.requests < :limit RETURNING requests"""),{"p":PLATFORM,"limit":DAILY_REQUESTS})
+            WHERE collector_daily_requests.requests < :limit RETURNING requests"""),{"p":route_group(host or PLATFORMS[PLATFORM][1]),"limit":DAILY_REQUESTS})
         return result.scalar_one_or_none() is not None
 
 
+async def patch_plan():
+    """Target overall sample, then fill missing official-rank coverage with a hard cap."""
+    async with SessionLocal() as db:
+        patches=await available_patches(db,PLATFORM)
+        if not patches:return MATCH_TARGET,[]
+        patch=patches[0]
+        n=await db.scalar(text("SELECT count(*) FROM tier_match WHERE platform=:p AND patch=:patch AND eligible"),{"p":PLATFORM,"patch":patch})
+        if n<MATCH_TARGET:return MATCH_TARGET-n,[]
+        if n>=MAX_PATCH_MATCHES:return 0,[]
+        rows=(await db.execute(text("""SELECT rank_filter,COALESCE((payload->>'observations')::bigint,0)
+             FROM tier_snapshot WHERE platform=:p AND patch=:patch AND rank_filter=ANY(CAST(:ranks AS text[]))"""),
+            {"p":PLATFORM,"patch":patch,"ranks":list(RANKS)})).all()
+        counts=dict(rows)
+        targets={r:HIGH_RANK_TARGET if r in ("MASTER","GRANDMASTER","CHALLENGER") else RANK_TARGET for r in RANKS}
+        missing=[r for r,target in targets.items() if target and counts.get(r,0)<target]
+        missing.sort(key=lambda r:counts.get(r,0)/targets[r])
+        return (MAX_PATCH_MATCHES-n,missing) if missing else (0,[])
+
+
 async def remaining_matches():
-    async with SessionLocal.begin() as session:
-        result=await session.execute(text("""SELECT count(*) FROM (
-             SELECT match_id FROM collector_matches WHERE platform=:p AND collected_at>=now()-interval '30 days'
-             UNION SELECT match_id FROM collector_match_archive WHERE platform=:p AND collected_at>=now()-interval '30 days'
-        ) q"""),{"p":PLATFORM})
-        return max(0,MATCH_TARGET-result.scalar_one())
+    return (await patch_plan())[0]
 
 
 async def finish_player(puuid,new_matches):
@@ -138,13 +168,13 @@ class RiotCollector:
         while True:
             await asyncio.sleep(max(0,self.next_request-time.monotonic()))
             try:
-                await wait_for_slot(SessionLocal,max_wait=15)
+                await wait_for_slot(SessionLocal,max_wait=15,host=host)
             except GateBusy as exc:
                 await set_state("rate_limited");await asyncio.sleep(min(60,exc.seconds));continue
             except GateUnavailable:
                 log.warning("Shared Riot gate unavailable; no outbound request")
                 await asyncio.sleep(30);continue
-            if not await reserve_request():
+            if not await reserve_request(host):
                 await set_state("budget_wait")
                 await asyncio.sleep(300)
                 continue
@@ -155,12 +185,12 @@ class RiotCollector:
                 await set_state("network_wait")
                 await asyncio.sleep(30)
                 continue
-            try:await observe_limits(SessionLocal,response.headers)
+            try:await observe_limits(SessionLocal,response.headers,host=host)
             except GateUnavailable:
                 await set_state("rate_limited");await asyncio.sleep(30);continue
             if response.status_code == 429:
                 delay=retry_seconds(response.headers.get("Retry-After"))
-                try:await record_retry(SessionLocal,delay)
+                try:await record_retry(SessionLocal,delay,host=host)
                 except GateUnavailable:log.warning("Could not persist Riot cooldown")
                 log.warning("Riot rate limit; waiting %s seconds", delay)
                 await set_state("rate_limited")
@@ -184,144 +214,239 @@ class RiotCollector:
 
 
 async def seed_players(riot, shard):
-    async with SessionLocal.begin() as session:
-        result = await session.execute(text("SELECT seed_index FROM collector_progress WHERE platform=:p"), {"p": PLATFORM})
-        index = result.scalar_one()
-        count=await session.scalar(text("SELECT count(*) FROM collector_queue WHERE platform=:p"),{"p":PLATFORM})
-        room=max(0,MAX_PLAYERS-count)
-        if not room:return False
-    tier, division = SEED_SOURCES[index % len(SEED_SOURCES)]
-    page = index // len(SEED_SOURCES) + 1
+    """Round-robin rank/division pages. Store every eligible rank; sample seed histories."""
+    sources=[{"p":PLATFORM,"source":tier+":"+(division or "-")} for tier,division in SEED_SOURCES]
+    async with SessionLocal.begin() as db:
+        await db.execute(text("INSERT INTO collector_seed_cursor(platform,source) VALUES (:p,:source) ON CONFLICT DO NOTHING"),sources)
+        cursor=(await db.execute(text("""SELECT source,next_page FROM collector_seed_cursor WHERE platform=:p
+          ORDER BY last_scan NULLS FIRST,source LIMIT 1"""),{"p":PLATFORM})).mappings().one()
+    tier,division=cursor["source"].split(":");division=None if division=="-" else division
+    page=cursor["next_page"]
     await set_state("discovering_players")
     if division is None:
-        data = await riot.get(shard, f"/lol/league/v4/{tier.lower()}leagues/by-queue/RANKED_SOLO_5x5")
-        entries = (data or {}).get("entries", [])
+        data=await riot.get(shard,f"/lol/league/v4/{tier.lower()}leagues/by-queue/RANKED_SOLO_5x5")
+        entries=(data or {}).get("entries",[])
     else:
-        entries = await riot.get(shard, f"/lol/league/v4/entries/RANKED_SOLO_5x5/{tier}/{division}?page={page}") or []
-    players = [{"platform": PLATFORM, "puuid": e["puuid"]} for e in entries if e.get("puuid")]
-    blocked=await suppressed_keys(set().union(*(fingerprints(puuid=p["puuid"]) for p in players)),SessionLocal)
-    players=[p for p in players if not blocked.intersection(fingerprints(puuid=p["puuid"]))]
-    random.shuffle(players)
-    players=players[:min(room,100)] # rotate strata rather than fill the pool from one page
-    async with SessionLocal.begin() as session:
-        if players:
-            await session.execute(text("""
-                INSERT INTO collector_queue (platform, puuid) VALUES (:platform, :puuid)
-                ON CONFLICT DO NOTHING
-            """), players)
-        await session.execute(text("""
-            UPDATE collector_progress SET seed_index=seed_index+1, pages=pages+1, last_activity=now()
-            WHERE platform=:p
-        """), {"p": PLATFORM})
-    log.info("Seed candidates %s: %s %s, page %s", len(players), tier, division, page)
-    return True
+        entries=await riot.get(shard,f"/lol/league/v4/entries/RANKED_SOLO_5x5/{tier}/{division}?page={page}") or []
+    entries=[e for e in entries if isinstance(e,dict) and isinstance(e.get("puuid"),str) and e["puuid"]]
+    blocked=await suppressed_keys(set().union(*(fingerprints(puuid=e["puuid"]) for e in entries)),SessionLocal)
+    players=[e for e in entries if not blocked.intersection(fingerprints(puuid=e["puuid"]))]
+    stamp=int(time.time()*1000)
+    async with SessionLocal.begin() as db:
+        await store_rank_page(db,PLATFORM,players,tier,division,stamp)
+        await db.execute(text("""UPDATE collector_seed_cursor SET next_page=:page,last_scan=now()
+          WHERE platform=:p AND source=:source"""),{"p":PLATFORM,"source":cursor["source"],"page":page+1 if division and entries else 1})
+        # Replace long-inactive/old processed seeds, not unprocessed players. Keep the queue bounded.
+        count=await db.scalar(text("SELECT count(*) FROM collector_queue WHERE platform=:p"),{"p":PLATFORM})
+        room=max(0,MAX_PLAYERS-count)
+        if room<100:
+            # Prefer rotating already scanned players of this stratum; avoid exhausting rarer strata.
+            removed=await db.execute(text("""DELETE FROM collector_queue q USING (
+               SELECT puuid FROM collector_queue WHERE platform=:p AND processed_at IS NOT NULL
+                 AND (empty_scans>=3 OR (seed_tier=:tier AND processed_at<now()-interval '1 day'))
+                 AND NOT EXISTS(SELECT 1 FROM collector_pending m WHERE m.platform=:p AND m.seed_puuid=collector_queue.puuid)
+               ORDER BY empty_scans DESC,processed_at LIMIT :lim) old
+               WHERE q.platform=:p AND q.puuid=old.puuid RETURNING q.puuid"""),{"p":PLATFORM,"tier":tier,"lim":100-room})
+            room+=len(removed.scalars().all())
+        random.shuffle(players)
+        batch=[{"p":PLATFORM,"puuid":e["puuid"],"tier":tier} for e in players[:min(room,100)]]
+        if batch:
+            await db.execute(text("""INSERT INTO collector_queue(platform,puuid,seed_tier) VALUES (:p,:puuid,:tier)
+              ON CONFLICT(platform,puuid) DO UPDATE SET seed_tier=EXCLUDED.seed_tier"""),batch)
+        await db.execute(text("UPDATE collector_progress SET seed_index=seed_index+1,pages=pages+1,last_activity=now() WHERE platform=:p"),{"p":PLATFORM})
+    log.info("Seed page %s %s page %s; %s rank observations, %s candidates",tier,division,page,len(players),len(batch))
+    return bool(players)
 
 
-async def next_player():
-    async with SessionLocal.begin() as session:
-        result = await session.execute(text("""
-            SELECT puuid FROM (
-                SELECT puuid FROM collector_queue WHERE platform=:p
-                    AND COALESCE(next_check_at, processed_at + interval '24 hours', now())<=now()
-                ORDER BY processed_at ASC NULLS FIRST, added_at LIMIT 2000
-            ) AS candidates ORDER BY random() LIMIT 1
-        """), {"p": PLATFORM})
-        return result.scalar_one_or_none()
+async def next_player(force=False,priority=()):
+    """Fair round-robin across official seeds; unranked legacy seeds are separate."""
+    ranks=[*RANKS,"UNKNOWN"]
+    async with SessionLocal.begin() as db:
+        cursor=await db.scalar(text("SELECT player_cursor FROM collector_progress WHERE platform=:p"),{"p":PLATFORM}) or 0
+        row=(await db.execute(text("""SELECT puuid,COALESCE(seed_tier,'UNKNOWN') AS tier FROM collector_queue
+          WHERE platform=:p AND (:force OR COALESCE(next_check_at,processed_at+interval '24 hours',now())<=now())
+          ORDER BY CASE WHEN seed_tier=ANY(CAST(:priority AS text[])) THEN 0 ELSE 1 END,
+                     mod(COALESCE(array_position(CAST(:ranks AS text[]),COALESCE(seed_tier,'UNKNOWN')),11)-1-:cursor+11,11),
+                     processed_at ASC NULLS FIRST,added_at,random() LIMIT 1"""),
+            {"p":PLATFORM,"force":force,"ranks":ranks,"cursor":cursor,"priority":list(priority)})).mappings().first()
+        if not row:return None
+        await db.execute(text("UPDATE collector_progress SET player_cursor=:cursor WHERE platform=:p"),
+            {"p":PLATFORM,"cursor":(ranks.index(row["tier"])+1)%len(ranks) if row["tier"] in ranks else 0})
+        return row["puuid"]
 
 
-async def collect_player(riot, routing, puuid, remaining):
-    if await is_suppressed(fingerprints(puuid=puuid), SessionLocal):
-        await finish_player(puuid,0)
-        return remaining
-    await set_state("collecting_matches")
-    start = int(datetime.now(timezone.utc).timestamp()) - 30 * 86400
-    ids = await riot.get(routing, f"/lol/match/v5/matches/by-puuid/{quote(puuid, safe='')}/ids?startTime={start}&queue=420&start=0&count=10")
-    new_matches=0
-    for match_id in ids or []:
-        if not remaining:break
-        async with SessionLocal.begin() as session:
-            result = await session.execute(text("""
-                SELECT 1 WHERE EXISTS (SELECT 1 FROM collector_matches WHERE platform=:p AND match_id=:id)
-                    OR EXISTS (SELECT 1 FROM collector_match_archive WHERE platform=:p AND match_id=:id)
-            """), {"p": PLATFORM, "id": match_id})
-            if result.scalar_one_or_none():
-                continue
-        response = await riot.get(routing, f"/lol/match/v5/matches/{quote(match_id, safe='')}")
-        if response is None:
+async def discover_matches(riot,routing,puuid,probe=False,recent_only=False):
+    if await is_suppressed(fingerprints(puuid=puuid),SessionLocal):return 0
+    await set_state("discovering_matches")
+    async with SessionLocal() as db:
+        last=await db.scalar(text("SELECT last_discovery_at FROM collector_queue WHERE platform=:p AND puuid=:id"),{"p":PLATFORM,"id":puuid})
+    now=int(time.time())
+    start=max(now-(2 if recent_only else HISTORY_DAYS)*86400,(last or 0)//1000-7200)
+    list_count=5 if probe else LIST_COUNT
+    ids=await riot.get(routing,f"/lol/match/v5/matches/by-puuid/{quote(puuid,safe='')}/ids?startTime={start}&endTime={now}&queue=420&start=0&count={list_count}")
+    if not isinstance(ids,list):ids=[]
+    shard=PLATFORMS[PLATFORM][0].upper()+"_"
+    ids=list(dict.fromkeys(mid for mid in ids if isinstance(mid,str) and re.fullmatch(re.escape(shard)+r"[0-9]{1,20}",mid)))[:LIST_COUNT]
+    async with SessionLocal.begin() as db:
+        inserted=await db.execute(text("""INSERT INTO collector_pending(platform,match_id,seed_puuid,ordinal)
+          SELECT :p,id,:seed,ord FROM unnest(CAST(:ids AS text[])) WITH ORDINALITY AS u(id,ord)
+          WHERE NOT EXISTS(SELECT 1 FROM collector_match_archive a WHERE a.platform=:p AND a.match_id=id)
+            AND NOT EXISTS(SELECT 1 FROM collector_matches a WHERE a.platform=:p AND a.match_id=id)
+            AND NOT EXISTS(SELECT 1 FROM collector_rejected r WHERE r.platform=:p AND r.match_id=id AND r.rejected_at>now()-interval '30 days')
+          ON CONFLICT DO NOTHING RETURNING match_id"""),{"p":PLATFORM,"ids":ids,"seed":puuid})
+        count=len(inserted.scalars().all())
+        await db.execute(text("UPDATE collector_queue SET last_discovery_at=:stamp WHERE platform=:p AND puuid=:id"),{"p":PLATFORM,"id":puuid,"stamp":now*1000})
+    await finish_player(puuid,count)
+    return count
+
+
+async def drain_pending(riot,routing,remaining,limit=25,latest_first=False):
+    """Pending IDs survive process failure. Archive + projection + queue removal are one transaction."""
+    async with SessionLocal() as db:
+        order="DESC" if latest_first else "ASC"
+        pending=(await db.execute(text(f"""SELECT match_id,seed_puuid FROM collector_pending WHERE platform=:p
+                  ORDER BY added_at {order},ordinal,match_id LIMIT :lim"""),{"p":PLATFORM,"lim":max(0,min(remaining,limit))})).mappings().all()
+    if pending:await set_state("collecting_matches")
+    for row in pending:
+        mid,puuid=row["match_id"],row["seed_puuid"]
+        if remaining<=0:break
+        async with SessionLocal() as db:
+            exists=await db.scalar(text("""SELECT 1 WHERE EXISTS(SELECT 1 FROM collector_match_archive WHERE platform=:p AND match_id=:id)
+                OR EXISTS(SELECT 1 FROM collector_matches WHERE platform=:p AND match_id=:id)"""),{"p":PLATFORM,"id":mid})
+        if exists:
+            async with SessionLocal.begin() as db:await db.execute(text("DELETE FROM collector_pending WHERE platform=:p AND match_id=:id"),{"p":PLATFORM,"id":mid})
             continue
-        info = response["info"]
-        if not public_match(info) or info.get("queueId") != 420 or await is_suppressed(document_fingerprints(info), SessionLocal):
+        response=await riot.get(routing,f"/lol/match/v5/matches/{quote(mid,safe='')}")
+        info=response.get("info",{}) if isinstance(response,dict) else {}
+        participants=info.get("participants",[])
+        if not isinstance(participants,list):participants=[]
+        owner=next((p for p in participants if isinstance(p,dict) and p.get("puuid")==puuid),None)
+        target_shard=PLATFORMS[PLATFORM][0].upper()
+        valid=(public_match(info) and info.get("queueId")==420 and info.get("gameDuration",0)>=300
+               and isinstance(info.get("gameStartTimestamp"),int) and owner and len(participants)==10
+               and all(isinstance(p,dict) for p in participants)
+               and (not isinstance(response,dict) or not isinstance(response.get("metadata"),dict) or response["metadata"].get("matchId",mid)==mid)
+               and (not info.get("platformId") or str(info["platformId"]).upper()==target_shard)
+               and not await is_suppressed(document_fingerprints(info),SessionLocal))
+        if not valid:
+            async with SessionLocal.begin() as db:
+                await db.execute(text("""INSERT INTO collector_rejected(platform,match_id) VALUES (:p,:id)
+                  ON CONFLICT(platform,match_id) DO UPDATE SET rejected_at=now()"""),{"p":PLATFORM,"id":mid})
+                await db.execute(text("DELETE FROM collector_pending WHERE platform=:p AND match_id=:id"),{"p":PLATFORM,"id":mid})
             continue
-        participants = info["participants"]
-        # Each player came from this match or the ranked list; defensive fallback handles unusual Riot data.
-        owner = next((p for p in participants if p.get("puuid") == puuid), None)
-        if not owner:
-            log.warning("Match omitted requested participant; skipping")
-            continue
-        normalized = normalize_match(match_id, info, puuid)
-        # The analytics archive does not need display names; retain only game metrics and the IDs needed for erasure.
-        for p in normalized["participants"]:
-            p.pop("game_name", None); p.pop("tag_line", None)
-        payload, stats = pack_collector_match(normalized)
+        normalized=normalize_match(mid,info,puuid)
+        payload,stats=pack_collector_match(normalized)
         new=False
-        async with SessionLocal.begin() as session:
-            insert=await session.execute(text("""
-                INSERT INTO collector_match_archive (platform, match_id, payload, stats)
-                VALUES (:p, :id, :payload, CAST(:stats AS jsonb)) ON CONFLICT DO NOTHING RETURNING match_id
-            """), {"p": PLATFORM, "id": match_id, "payload": payload,
-                    "stats": json.dumps(stats, ensure_ascii=False, separators=(",", ":"))})
-            if insert.scalar_one_or_none():
-                new=True;new_matches+=1
-                remaining-=1
-        if new:await collect_timeline(riot,routing,match_id,info)
-        # Match participants are not harvested into a searchable identity catalog.
-    await finish_player(puuid,new_matches)
+        async with SessionLocal.begin() as db:
+            insertion=await db.execute(text("""INSERT INTO collector_match_archive(platform,match_id,payload,stats)
+              VALUES (:p,:id,:payload,CAST(:stats AS jsonb)) ON CONFLICT DO NOTHING RETURNING match_id"""),
+                {"p":PLATFORM,"id":mid,"payload":payload,"stats":json.dumps(stats,ensure_ascii=False,separators=(",",":"))})
+            if insertion.scalar_one_or_none():
+                await project_match(db,PLATFORM,mid,normalized)
+                new=True;remaining-=1
+            await db.execute(text("DELETE FROM collector_pending WHERE platform=:p AND match_id=:id"),{"p":PLATFORM,"id":mid})
+        if new:await collect_timeline(riot,routing,mid,info)
     return remaining
 
 
-async def main():
-    if deployment_errors():
-        raise RuntimeError("Deployment blocked by Riot policy configuration")
-    if demo.enabled():
-        log.info("Demo mode; collector is paused. No Riot requests.")
-        await asyncio.Event().wait()
-    if PLATFORM not in PLATFORMS:
-        raise RuntimeError("Invalid COLLECTOR_PLATFORM")
+async def collect_player(riot,routing,puuid,remaining,recent_only=False):
+    await discover_matches(riot,routing,puuid,recent_only=recent_only)
+    return await drain_pending(riot,routing,remaining,limit=LIST_COUNT)
+
+
+async def copy_legacy(db,limit=250):
+    """Copy only missing legacy records; old rows/archives are preserved."""
+    rows=(await db.execute(text("""SELECT m.match_id,m.data,m.collected_at FROM collector_matches m
+       WHERE m.platform=:p AND NOT EXISTS (SELECT 1 FROM collector_match_archive a WHERE a.platform=m.platform AND a.match_id=m.match_id)
+       ORDER BY m.collected_at DESC LIMIT :lim"""),{"p":PLATFORM,"lim":limit})).mappings().all()
+    for row in rows:
+        payload,stats=pack_collector_match(row["data"])
+        await db.execute(text("""INSERT INTO collector_match_archive(platform,match_id,payload,stats,collected_at)
+          VALUES (:p,:id,:payload,CAST(:stats AS jsonb),:collected) ON CONFLICT DO NOTHING"""),
+          {"p":PLATFORM,"id":row["match_id"],"payload":payload,"stats":json.dumps(stats,ensure_ascii=False),"collected":row["collected_at"]})
+    return len(rows)
+
+
+async def refresh():
+    async with SessionLocal.begin() as db:
+        await copy_legacy(db)
+        await refresh_platform(db,PLATFORM)
+        # These are retry markers, never archived match data.
+        await db.execute(text("DELETE FROM collector_rejected WHERE platform=:p AND rejected_at<now()-interval '30 days'"),{"p":PLATFORM})
+
+
+async def snapshot_loop():
+    while True:
+        try:await refresh()
+        except asyncio.CancelledError:raise
+        except Exception as exc:log.warning("Snapshot refresh delayed: %s",type(exc).__name__)
+        await asyncio.sleep(SNAPSHOT_SECONDS)
+
+
+async def run_worker():
     await init_policy()
-    key = os.getenv("RIOT_API_KEY", "").strip()
-    if not key:
-        await set_state("missing_key")
-        log.error("RIOT_API_KEY is not configured; waiting for container restart")
-        await asyncio.Event().wait()
-        return
-    shard, routing = PLATFORMS[PLATFORM]
     await set_state("starting")
-    async with httpx.AsyncClient(timeout=15, headers={"X-Riot-Token": key}) as client:
-        riot = RiotCollector(client)
-        processed = 10
-        while True:
-            try:
-                remaining=await remaining_matches()
-                if not remaining:
-                    await set_state("target_reached")
-                    await asyncio.sleep(1800)
-                    continue
-                if processed >= 10:
-                    await seed_players(riot, shard)
-                    processed = 0
-                puuid = await next_player()
-                if puuid:
-                    await collect_player(riot, routing, puuid, remaining)
-                    processed += 1
-                else:
-                    if not await seed_players(riot, shard):
-                        await set_state("queue_wait")
-                        await asyncio.sleep(1800)
-                    else:await asyncio.sleep(30)
-            except (httpx.HTTPStatusError, ValueError, KeyError, TypeError) as exc:
-                log.warning("Collector paused after error: %s", type(exc).__name__)
-                await set_state("error_wait")
-                await asyncio.sleep(60)
+    snapshots=asyncio.create_task(snapshot_loop())
+    try:
+        key=os.getenv("RIOT_API_KEY","").strip()
+        if not key:
+            await set_state("missing_key")
+            log.warning("RIOT_API_KEY missing; no live requests. Restart after configuration.")
+            await asyncio.Event().wait();return
+        shard,routing=PLATFORMS[PLATFORM]
+        async with httpx.AsyncClient(timeout=15,headers={"X-Riot-Token":key}) as client:
+            riot=RiotCollector(client)
+            processed=DISCOVERY_EVERY
+            last_probe=0.0
+            while True:
+                try:
+                    remaining,priority=await patch_plan()
+                    if not remaining:
+                        # Bounded fresh discovery, not a drain of an old patch backlog.
+                        if time.monotonic()-last_probe<900:
+                            await set_state("target_reached");await asyncio.sleep(30);continue
+                        last_probe=time.monotonic()
+                        puuid=await next_player(force=True)
+                        if puuid:
+                            await discover_matches(riot,routing,puuid,probe=True)
+                            await drain_pending(riot,routing,5,latest_first=True)
+                        else:await seed_players(riot,shard)
+                        continue
+                    async with SessionLocal() as db:
+                        queued=await db.scalar(text("SELECT count(*) FROM collector_pending WHERE platform=:p"),{"p":PLATFORM})
+                    if processed>=DISCOVERY_EVERY:
+                        await seed_players(riot,shard);processed=0
+                    if queued:
+                        await drain_pending(riot,routing,remaining)
+                        continue
+                    puuid=await next_player(priority=priority)
+                    if puuid:
+                        await collect_player(riot,routing,puuid,remaining,recent_only=bool(priority));processed+=1
+                    else:
+                        if not await seed_players(riot,shard):
+                            await set_state("queue_wait");await asyncio.sleep(30)
+                        else:await asyncio.sleep(1)
+                except asyncio.CancelledError:raise
+                except Exception as exc:
+                    log.warning("Collector paused after %s",type(exc).__name__)
+                    await set_state("error_wait");await asyncio.sleep(30)
+    finally:
+        snapshots.cancel()
+        try:await snapshots
+        except asyncio.CancelledError:pass
+
+
+async def main():
+    if deployment_errors():raise RuntimeError("Deployment blocked by Riot policy configuration")
+    if demo.enabled():
+        log.info("Demo mode; no Riot requests");await asyncio.Event().wait()
+    if PLATFORM not in PLATFORMS:raise RuntimeError("Invalid COLLECTOR_PLATFORM")
+    # Prevent duplicate collectors for the same shard across restarts/replicas.
+    async with engine.connect() as lock:
+        held=await lock.scalar(text("SELECT pg_try_advisory_lock(hashtext(:key))"),{"key":"scrimops:collector:"+PLATFORM})
+        if not held:raise RuntimeError("Collector already running for platform")
+        try:await run_worker()
+        finally:await lock.execute(text("SELECT pg_advisory_unlock(hashtext(:key))"),{"key":"scrimops:collector:"+PLATFORM})
 
 
 if __name__ == "__main__":

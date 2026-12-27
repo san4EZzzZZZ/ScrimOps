@@ -90,7 +90,9 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(lol,'SessionLocal',self.sessions):
             with self.assertRaises(Exception) as err:await lol.riot_get(client,'europe','/synthetic')
             self.assertEqual(err.exception.status_code,429);self.assertEqual(err.exception.headers['Retry-After'],'4')
-        self.assertGreater(await reserve_slot(self.sessions),2);self.assertEqual(retry_seconds('bad'),30)
+        self.assertGreater(await reserve_slot(self.sessions,host="europe"),2);self.assertEqual(retry_seconds('bad'),30)
+        self.assertEqual(await reserve_slot(self.sessions,host="americas"),0)
+        self.assertGreater(await reserve_slot(self.sessions,host="euw1"),2)
         self.assertEqual(client.get.await_count,1)
 
     async def test_accounts_sessions_and_security(self):
@@ -818,7 +820,7 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
             # Simulate a legacy queue without new scheduling columns.
             await db.execute(text("CREATE TABLE collector_queue (platform TEXT NOT NULL, puuid TEXT NOT NULL, processed_at TIMESTAMPTZ, added_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(platform,puuid))"))
             await db.execute(text("INSERT INTO collector_queue (platform,puuid) VALUES ('ru','old-seed')"))
-        with patch.multiple(collector,SessionLocal=self.sessions,PLATFORM="ru",DAILY_REQUESTS=3,MATCH_TARGET=1,MAX_PLAYERS=2,TIMELINE_PERCENT=0,save_players=AsyncMock()):
+        with patch.multiple(collector,SessionLocal=self.sessions,PLATFORM="ru",DAILY_REQUESTS=3,MATCH_TARGET=1,MAX_PATCH_MATCHES=1,MAX_PLAYERS=2,TIMELINE_PERCENT=0,save_players=AsyncMock()):
             await collector.init_policy();await collector.init_policy()
             await collector.set_state("starting")
             slots=await asyncio.gather(*[collector.reserve_request() for _ in range(8)])
@@ -827,8 +829,8 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await collector.remaining_matches(),1)
             fake=AsyncMock();fake.get.return_value=[{"puuid":"new-1"},{"puuid":"new-2"},{"puuid":"new-3"}]
             self.assertTrue(await collector.seed_players(fake,"ru"))
-            self.assertFalse(await collector.seed_players(fake,"ru"))
-            self.assertEqual(fake.get.await_count,1)
+            self.assertTrue(await collector.seed_players(fake,"ru"))  # rank snapshots refresh even at full queue
+            self.assertEqual(fake.get.await_count,2)
             for _ in range(5):await collector.finish_player("old-seed",0)
             async with self.sessions.begin() as db:
                 row=(await db.execute(text("SELECT empty_scans,EXTRACT(day FROM(next_check_at-processed_at)) FROM collector_queue WHERE puuid='old-seed'"))).one()
@@ -838,17 +840,19 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
             async with self.sessions.begin() as db:
                 self.assertEqual(await db.scalar(text("SELECT empty_scans FROM collector_queue WHERE puuid='old-seed'")),0)
             participants=[{"puuid":"old-seed","championName":"Ahri","championId":103,"win":True,"teamPosition":"MIDDLE"},{"puuid":"not-seeded","championName":"Lux","championId":99,"win":False,"teamPosition":"MIDDLE"}]
+            participants.extend({"puuid":f"synthetic-{i}","championName":f"Champion{i}","championId":200+i,"win":i<4,"teamPosition":("TOP","JUNGLE","BOTTOM","UTILITY")[i%4]} for i in range(8))
             fixture={"info":{"participants":participants,"queueId":420,"gameDuration":1800,"gameStartTimestamp":int(datetime.now(timezone.utc).timestamp()*1000),"gameVersion":"16.25.1"}}
-            fake.get.side_effect=[["RU_TEST_1","RU_TEST_2"],fixture]
+            fake.get.side_effect=[["RU_123","RU_124"],fixture]
             self.assertEqual(await collector.collect_player(fake,"europe","old-seed",1),0)
             self.assertEqual(await collector.remaining_matches(),0)
             async with self.sessions.begin() as db:
                 self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_queue")),2)
                 self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_match_archive")),1)
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_pending")),1) # pending ID survives a worker restart
                 self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_queue WHERE puuid='not-seeded'")),0)
                 # Old data is not deleted when leaving the rolling window.
                 await db.execute(text("UPDATE collector_match_archive SET collected_at=now()-interval '31 days'"))
-            self.assertEqual(await collector.remaining_matches(),1)
+            self.assertEqual(await collector.remaining_matches(),0)  # actual game patch, not ingestion date
             async with self.sessions.begin() as db:
                 self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_match_archive")),1)
 
@@ -863,14 +867,62 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
                 row={'id':match_id,'game_version':version,'queue_id':420,'duration_seconds':1850,'started_at':stamp,'participants':[{'champion':'Ahri','champion_id':103,'role':'MIDDLE','win':win,'items':[item],'summoner_spells':[4,14]}]}
                 payload,stats=lol.pack_collector_match(row)
                 await db.execute(text("INSERT INTO collector_match_archive (platform,match_id,payload,stats) VALUES ('ru',:id,:payload,CAST(:stats AS jsonb))"),{'id':match_id,'payload':payload,'stats':json.dumps(stats)})
+        from app.tier_store import ensure_tier_tables,refresh_platform
+        async with self.sessions.begin() as db:
+            await ensure_tier_tables(db)
+            await refresh_platform(db,"ru")
         c=httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test");self.clients.append(c)
         with patch.dict(os.environ,{'GAME_PROVIDER':'riot'}),patch.object(lol,'SessionLocal',self.sessions):
             v=await c.get('/api/v1/lol/champions/tiers?platform=ru&role=MIDDLE');self.assertEqual(v.status_code,200,v.text);v=v.json()
-            self.assertEqual(v['patch'],'16.10');self.assertEqual(v['available_patches'],['16.10','16.9','unknown']);self.assertEqual(v['matches_analyzed'],1);self.assertEqual(v['tiers'][0]['win_rate'],0)
+            self.assertEqual(v['patch'],'16.10');self.assertEqual(v['available_patches'],['16.10','16.9']);self.assertEqual(v['matches_analyzed'],1);self.assertEqual(v['tiers'][0]['win_rate'],0)
             old=(await c.get('/api/v1/lol/champions/tiers?platform=ru&role=MIDDLE&patch=16.9')).json();self.assertEqual(old['tiers'][0]['win_rate'],100)
-            for patch_name,item in [('auto',2003),('16.9',1001),('unknown',3001)]:
+            for patch_name,item in [('auto',2003),('16.9',1001)]:
                 result=await c.get('/api/v1/lol/champions/builds',params={'champion':'Ahri','platform':'ru','role':'MIDDLE','patch':patch_name})
                 self.assertEqual(result.status_code,200,result.text);v=result.json();self.assertEqual(v['observations'],1);self.assertEqual(v['sets'][0]['item_ids'],[item]);self.assertEqual(v['spell_observations'],1)
+
+    async def test_tier_pipeline_rank_observations_and_erasure(self):
+        if not self.admin:self.skipTest("PostgreSQL materialized tier pipeline")
+        from app import lol
+        from app.tier_store import ensure_tier_tables,store_rank_page,project_match,refresh_platform,read_tiers,indexed_build_matches
+        from app.tier_engine import RANK_WINDOW_MS
+        from app.riot_erasure import erase
+        import json
+        stamp=int(datetime.now(timezone.utc).timestamp()*1000)
+        async with self.sessions.begin() as db:
+            await lol.ensure_collector_tables(db);await ensure_tier_tables(db)
+            # One request/page provides two official identities; a stale rank never gets assigned.
+            await store_rank_page(db,"ru",[{"puuid":"gold"},{"puuid":"gold2"}],"GOLD","II",stamp)
+            await store_rank_page(db,"ru",[{"puuid":"old"}],"DIAMOND","I",stamp-RANK_WINDOW_MS-500)
+            row={"id":"RU_700","game_version":"16.25.1","queue_id":420,"duration_seconds":1800,"started_at":stamp,"bans":[103,103,99],
+              "participants":[{"puuid":"gold","champion_id":103,"champion":"Ahri","role":"MIDDLE","win":True,"items":[1001]},
+                {"puuid":"new","champion_id":26,"champion":"Zilean","role":"UTILITY","win":False,"items":[2003]},
+                {"puuid":"old","champion_id":99,"champion":"Lux","role":"MIDDLE","win":False,"items":[1001]}]}
+            payload,stats=lol.pack_collector_match(row)
+            await db.execute(text("INSERT INTO collector_match_archive(platform,match_id,payload,stats) VALUES ('ru','RU_700',:payload,CAST(:stats AS jsonb))"),{"payload":payload,"stats":json.dumps(stats)})
+            self.assertTrue(await project_match(db,"ru","RU_700",row))
+            self.assertFalse(await project_match(db,"ru","RU_700",row))
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM tier_observation WHERE ranked_tier='GOLD'")),1)
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM tier_observation WHERE ranked_tier='DIAMOND'")),0)
+            await store_rank_page(db,"ru",[{"puuid":"new"}],"EMERALD","IV",stamp+100)
+            await refresh_platform(db,"ru")
+            all_rows=await read_tiers(db,"ru","auto","ALL","ALL")
+            gold=await read_tiers(db,"ru","auto","GOLD","ALL")
+            emerald=await read_tiers(db,"ru","auto","EMERALD_PLUS","ALL")
+            self.assertEqual(all_rows["observations"],3)
+            self.assertEqual(gold["observations"],1);self.assertEqual(gold["tiers"][0]["champion"],"Ahri")
+            self.assertIsNone(gold["tiers"][0]["ban_rate"])
+            self.assertEqual(emerald["tiers"][0]["champion"],"Zilean")
+            self.assertEqual(all_rows["matches_analyzed"],1)
+            _,_,matches,slots,_=await indexed_build_matches(db,"ru","auto","EMERALD_PLUS","Zilean","UTILITY")
+            self.assertEqual(len(matches),1);self.assertEqual(slots["RU_700"],{1})
+            _,_,matches,_,_=await indexed_build_matches(db,"ru","auto","GOLD","Zilean","UTILITY")
+            self.assertEqual(matches,[])
+        # Operator erasure cascades normalized observations and invalidates published snapshots.
+        await erase({"puuid":"gold","game_name":"Gold","tag_line":"TAG"},True,self.sessions)
+        async with self.sessions.begin() as db:
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM tier_observation")),0)
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM tier_snapshot")),0)
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_rank_snapshots WHERE puuid='gold'")),0)
 
     async def test_sampled_timeline_feature_ingestion_and_build_api(self):
         if not self.admin:self.skipTest("PostgreSQL timeline integration")

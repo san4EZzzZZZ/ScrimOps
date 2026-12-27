@@ -71,7 +71,7 @@ def matchup_timelines(matches,features,champion,role,opponent):
     return [(mid,[f for f in fs if isinstance(f,dict) and (mid,f.get("role")) in observed]) for mid,fs in features if isinstance(fs,list)]
 
 
-def summarize(matches:list[dict],champion:str,role:str,opponent:str=""):
+def summarize(matches:list[dict],champion:str,role:str,opponent:str="",eligible_slots=None):
     """Deduplicate matches. Equipment, runes and spells use separate measured denominators."""
     seen=set();items=defaultdict(lambda:[0,0]);sets=defaultdict(lambda:[0,0]);runes=defaultdict(lambda:[0,0]);spells=defaultdict(lambda:[0,0]);observations=0;rune_observations=0;spell_observations=0;sample_matches=set();matchups=defaultdict(lambda:[0,0]);selected_games=selected_wins=0
     for match in matches:
@@ -79,7 +79,8 @@ def summarize(matches:list[dict],champion:str,role:str,opponent:str=""):
         match_id=match.get("id");duration=match.get("duration_seconds")
         if not match_id or match_id in seen or match.get("queue_id")!=420 or not isinstance(duration,(int,float)) or duration<300:continue
         seen.add(match_id)
-        for p in match.get("participants",[]) or []:
+        for slot,p in enumerate(match.get("participants",[]) or []):
+            if eligible_slots is not None and slot not in eligible_slots.get(match_id,set()):continue
             if not isinstance(p,dict) or str(p.get("champion","")).casefold()!=champion.casefold():continue
             if role!="ALL" and p.get("role")!=role:continue
             if not isinstance(p.get("win"),bool):continue
