@@ -43,6 +43,7 @@ with sync_playwright() as pw:
     br=pw.chromium.launch(executable_path=os.environ.get('BROWSER_BIN') or None,headless=True)
     ctx_a,a,err_a=page_for(br,1440,900)
     goto(a,'#login');expect(a.get_by_role('heading',name='Вход в ScrimOps')).to_be_visible();pic(a,'desktop-login')
+    a.get_by_role('button',name='Показать пароль').click();expect(a.get_by_label('Пароль',exact=True)).to_have_attribute('type','text');a.get_by_role('button',name='Скрыть пароль').click();expect(a.get_by_label('Пароль',exact=True)).to_have_attribute('type','password')
     signup(a,'Atlas'+suffix);create_team(a,'Night Howl '+suffix,'TOP')
     ctx_b,b,err_b=page_for(br,390,844)
     goto(b,'#login');expect(b.get_by_role('heading',name='Вход в ScrimOps')).to_be_visible();width(b,390);pic(b,'mobile-login')
@@ -151,6 +152,14 @@ with sync_playwright() as pw:
     goto(a,'#builds');expect(a.get_by_role('heading',name='Сборки чемпионов')).to_be_visible();expect(a.get_by_text('ДЕМОДАННЫЕ',exact=True)).to_be_visible();expect(a.get_by_role('heading',name='Наборы предметов')).to_be_visible();width(a,1440)
     goto(b,'#builds');expect(b.get_by_role('heading',name='Сборки чемпионов')).to_be_visible();expect(b.get_by_text('ДЕМОДАННЫЕ',exact=True)).to_be_visible();width(b,390);pic(b,'mobile-builds')
     goto(a,'#account');a.get_by_role('button',name='Изменить пароль').click();a.get_by_label('Текущий пароль',exact=True).fill(password);a.get_by_label('Новый пароль',exact=True).fill(password+'-new');a.get_by_label('Повтор нового пароля',exact=True).fill(password+'-new');a.get_by_role('button',name='Сохранить новый пароль').click();expect(a.get_by_text('Пароль изменён, прежние сессии отозваны.')).to_be_visible()
+    a.get_by_role('button',name='Ещё').click();expect(a.get_by_role('link',name='Сборки чемпионов',exact=True)).to_be_visible();a.get_by_role('link',name='Сборки чемпионов',exact=True).click();expect(a.get_by_role('heading',name='Сборки чемпионов')).to_be_visible()
+    for vw,vh in [(320,720),(430,932),(768,1024),(1024,768),(1920,1080)]:
+        a.set_viewport_size({'width':vw,'height':vh})
+        for route,heading in [('players','Найти игрока'),('teams','Найти команду'),('scrims','Мои скримы'),('tournaments','Турниры'),('builds','Сборки чемпионов')]:
+            goto(a,'#'+route);expect(a.get_by_role('heading',name=heading,exact=True).first).to_be_visible();width(a,vw)
+        goto(a,'#profile');expect(a.get_by_role('heading',name='Raven#RU1')).to_be_visible();width(a,vw)
+    a.set_viewport_size({'width':1920,'height':1080});goto(a,'#profile');expect(a.locator('#riot-id')).to_be_visible();width(a,1920);pic(a,'desktop-home-1920')
+    a.set_viewport_size({'width':320,'height':720});expect(a.locator('#riot-id')).to_be_visible();width(a,320);pic(a,'mobile-home-320')
     print('All browser flows passed; errors',err_a,err_b)
     assert not err_a and not err_b
     br.close()

@@ -517,20 +517,20 @@
 @media (min-width: 1440px) {
   .navigation {
     display: grid;
-    grid-template-columns: 98px 118px 107px 112px auto;
+    grid-template-columns: 98px 118px 107px 112px 105px auto;
     gap: 0;
   }
   .navigation > * { justify-self: start; }
 }
 
-@media (max-width: 1130px) {
+@media (max-width: 1270px) {
   .header { flex-wrap: wrap; padding-top: 14px; }
   .navigation {
     order: 1;
     flex-basis: 100%;
     min-height: 54px;
     margin-left: 0;
-    overflow-x: auto;
+    overflow: visible;
   }
 }
 
@@ -673,3 +673,12 @@
 @media (max-width: 360px) {
   .account:has(.accountProfile) .noticeLink { display: none; }
 }
+
+.moreTrigger { display:flex;align-items:center;gap:7px;background:none;border:0;color:inherit;padding:10px 0;font:inherit;cursor:pointer;white-space:nowrap; }
+.moreTrigger:hover,.moreTrigger[aria-current=page] { color:#68e8ba; }
+.moreBox { position:relative; }
+.moreMenu { position:absolute;top:100%;left:0;z-index:80;background:#151a24;color:#f6f8fc;border:1px solid #394556;border-radius:10px;padding:6px;min-width:210px;box-shadow:0 12px 30px #0006; }
+.moreMenu a { display:block;padding:12px 14px;border-radius:7px;font:500 14px/20px Inter,Arial,sans-serif;color:inherit;outline:none;cursor:pointer; }
+.moreMenu a:hover,.moreMenu a:focus-visible { background:#233041;color:#68e8ba; }
+
+@media(max-width:850px) { .moreMenu { left:auto;right:0; } .navigation { gap:clamp(10px,2vw,24px); } }

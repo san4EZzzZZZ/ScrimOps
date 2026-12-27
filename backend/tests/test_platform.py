@@ -422,6 +422,48 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await admin.post(endpoint,json={**body,"score_a":1,"score_b":2})).status_code,409)
 
     @unittest.skipUnless(os.getenv("SCRIMOPS_TEST_POSTGRES_URL"),"PostgreSQL JSONB test")
+    async def test_collector_budgets_and_inactivity_with_postgres(self):
+        if not self.admin:self.skipTest("PostgreSQL collector integration")
+        from app import collector
+        from unittest.mock import AsyncMock
+        async with self.sessions.begin() as db:
+            # Simulate a legacy queue without new scheduling columns.
+            await db.execute(text("CREATE TABLE collector_queue (platform TEXT NOT NULL, puuid TEXT NOT NULL, processed_at TIMESTAMPTZ, added_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(platform,puuid))"))
+            await db.execute(text("INSERT INTO collector_queue (platform,puuid) VALUES ('ru','old-seed')"))
+        with patch.multiple(collector,SessionLocal=self.sessions,PLATFORM="ru",DAILY_REQUESTS=3,MATCH_TARGET=1,MAX_PLAYERS=2,save_players=AsyncMock()):
+            await collector.init_policy();await collector.init_policy()
+            await collector.set_state("starting")
+            slots=await asyncio.gather(*[collector.reserve_request() for _ in range(8)])
+            self.assertEqual(sum(slots),3)
+            self.assertFalse(await collector.reserve_request())
+            self.assertEqual(await collector.remaining_matches(),1)
+            fake=AsyncMock();fake.get.return_value=[{"puuid":"new-1"},{"puuid":"new-2"},{"puuid":"new-3"}]
+            self.assertTrue(await collector.seed_players(fake,"ru"))
+            self.assertFalse(await collector.seed_players(fake,"ru"))
+            self.assertEqual(fake.get.await_count,1)
+            for _ in range(5):await collector.finish_player("old-seed",0)
+            async with self.sessions.begin() as db:
+                row=(await db.execute(text("SELECT empty_scans,EXTRACT(day FROM(next_check_at-processed_at)) FROM collector_queue WHERE puuid='old-seed'"))).one()
+                self.assertEqual(tuple(row),(5,30))
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_queue")),2)
+            await collector.finish_player("old-seed",1)
+            async with self.sessions.begin() as db:
+                self.assertEqual(await db.scalar(text("SELECT empty_scans FROM collector_queue WHERE puuid='old-seed'")),0)
+            participants=[{"puuid":"old-seed","championName":"Ahri","championId":103,"win":True,"teamPosition":"MIDDLE"},{"puuid":"not-seeded","championName":"Lux","championId":99,"win":False,"teamPosition":"MIDDLE"}]
+            fixture={"info":{"participants":participants,"queueId":420,"gameDuration":1800,"gameStartTimestamp":int(datetime.now(timezone.utc).timestamp()*1000),"gameVersion":"16.25.1"}}
+            fake.get.side_effect=[["RU_TEST_1","RU_TEST_2"],fixture]
+            self.assertEqual(await collector.collect_player(fake,"europe","old-seed",1),0)
+            self.assertEqual(await collector.remaining_matches(),0)
+            async with self.sessions.begin() as db:
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_queue")),2)
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_match_archive")),1)
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_queue WHERE puuid='not-seeded'")),0)
+                # Old data is not deleted when leaving the rolling window.
+                await db.execute(text("UPDATE collector_match_archive SET collected_at=now()-interval '31 days'"))
+            self.assertEqual(await collector.remaining_matches(),1)
+            async with self.sessions.begin() as db:
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_match_archive")),1)
+
     async def test_observed_builds_reads_real_postgres_archive(self):
         import json
         import time

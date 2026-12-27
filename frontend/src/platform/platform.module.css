@@ -174,3 +174,9 @@
  .equipmentItem img,.equipmentItem > span { width:34px;height:34px;flex-basis:34px; }
  .buildMetrics { margin-top:12px; }
 }
+
+.passwordControl { position:relative;display:flex;align-items:center; }
+.passwordControl input { padding-right:54px; }
+.passwordToggle { position:absolute;right:4px;top:2px;bottom:2px;width:44px;border:0;background:none;border-radius:7px;color:#a4b1c3;display:grid;place-items:center;cursor:pointer; }
+.passwordToggle:hover,.passwordToggle:focus-visible { color:#68e8ba;background:#202a38; }
+@media(max-width:600px) { .passwordControl input { font-size:16px; } }

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState,useRef,useEffect,type ReactNode } from 'react';
 import * as Dialog from 'radix-ui/dialog';
 import { PlayerSearch, type SearchPlayer } from './PlayerSearch';
 import symbol from './assets/scrimops-mark.svg';
@@ -46,6 +46,9 @@ function MobileMenu({ accountName }: { accountName?: string }) {
             <Dialog.Close asChild><a href="#tiers">Рейтинги <span>Тир-лист чемпионов</span></a></Dialog.Close>
             <Dialog.Close asChild><a href="#builds">Сборки <span>Наборы предметов</span></a></Dialog.Close>
             {accountName ? <>
+              <Dialog.Close asChild><a href="#training">Мои тренировки</a></Dialog.Close>
+              <Dialog.Close asChild><a href="#team-training">Командные задачи</a></Dialog.Close>
+              <Dialog.Close asChild><a href="#game-accounts">Игровые профили</a></Dialog.Close>
               <Dialog.Close asChild><a href="#notifications">Уведомления</a></Dialog.Close>
               <Dialog.Close asChild><a href="#account">Мой аккаунт <span>{accountName}</span></a></Dialog.Close>
             </> : <div className={styles.mobileAccount}>
@@ -57,6 +60,14 @@ function MobileMenu({ accountName }: { accountName?: string }) {
       </Dialog.Portal>
     </Dialog.Root>
   );
+}
+
+function MoreNav({accountName,active}:{accountName?:string;active?:string}) {
+  const [open,setOpen]=useState(false);
+  const wrapper=useRef<HTMLDivElement>(null), trigger=useRef<HTMLButtonElement>(null);
+  useEffect(()=>{if(!open)return;const outside=(e:PointerEvent)=>{if(!wrapper.current?.contains(e.target as Node))setOpen(false)};const escape=(e:KeyboardEvent)=>{if(e.key==='Escape'){setOpen(false);trigger.current?.focus()}};document.addEventListener('pointerdown',outside);document.addEventListener('keydown',escape);return()=>{document.removeEventListener('pointerdown',outside);document.removeEventListener('keydown',escape)}},[open]);
+  useEffect(()=>{setOpen(false)},[active]);
+  return <div className={styles.moreBox} ref={wrapper} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node))setOpen(false)}}><button ref={trigger} type="button" className={styles.moreTrigger} aria-expanded={open} aria-controls="more-navigation" aria-current={active==='builds'||active==='training'||active==='team-training'?'page':undefined} onClick={()=>setOpen(v=>!v)}>Ещё <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>{open&&<div id="more-navigation" className={styles.moreMenu} onClick={()=>setOpen(false)}><a href="#builds">Сборки чемпионов</a>{accountName&&<><a href="#training">Мои тренировки</a><a href="#team-training">Командные задачи</a><a href="#game-accounts">Игровые профили</a></>}</div>}</div>;
 }
 
 export function AppHeader({ accountName, active }: { accountName?: string; active?: string }) {
@@ -77,6 +88,7 @@ export function AppHeader({ accountName, active }: { accountName?: string; activ
         <a href="#scrims" aria-current={active === 'scrims' ? 'page' : undefined}>Скримы</a>
         <a href="#tournaments" aria-current={active === 'tournaments' ? 'page' : undefined}>Турниры</a>
         <a href="#tiers" aria-current={active === 'tiers' ? 'page' : undefined}>Рейтинги</a>
+        <MoreNav accountName={accountName} active={active}/>
       </nav>
       <div className={styles.account}>
         {accountName ? <>

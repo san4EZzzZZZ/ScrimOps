@@ -46,6 +46,9 @@ services:
     environment:
       COLLECTOR_PLATFORM: ${COLLECTOR_PLATFORM:-ru}
       COLLECTOR_DELAY_SECONDS: ${COLLECTOR_DELAY_SECONDS:-3}
+      COLLECTOR_MAX_PLAYERS: ${COLLECTOR_MAX_PLAYERS:-5000}
+      COLLECTOR_MATCH_TARGET: ${COLLECTOR_MATCH_TARGET:-10000}
+      COLLECTOR_DAILY_REQUESTS: ${COLLECTOR_DAILY_REQUESTS:-15000}
     command: python -m app.collector
     restart: unless-stopped
     depends_on:
