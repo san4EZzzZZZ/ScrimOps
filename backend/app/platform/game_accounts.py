@@ -1,0 +1,90 @@
+"""Save public Riot ID references; no RSO or claim of ownership."""
+from __future__ import annotations
+import os
+from urllib.parse import quote
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+import httpx
+from app import demo
+from app.lol import PLATFORMS, riot_get
+from .auth import DB, Reader, Writer
+from .teams import Platform
+from .models import GameLink
+
+router=APIRouter(prefix="/api/v1/game-accounts",tags=["Игровые профили"])
+
+
+class Create(BaseModel):
+    game_name: str=Field(min_length=1,max_length=80)
+    tag_line: str=Field(min_length=1,max_length=24)
+    platform: Platform
+    lookup: bool=True
+
+    @field_validator("game_name","tag_line")
+    @classmethod
+    def clean(cls,v):
+        v=v.strip()
+        if not v or "#" in v or any(ord(c)<32 for c in v):raise ValueError("Некорректный Riot ID")
+        return v
+
+
+def render(link:GameLink):
+    return {"id":link.id,"game_name":link.game_name,"tag_line":link.tag_line,"platform":link.platform,
+            "source":link.source,"verified":False,"created_at":link.created_at}
+
+
+@router.get("/me")
+async def list_links(db:DB,user:Reader):
+    rows=(await db.scalars(select(GameLink).where(GameLink.user_id==user.id).order_by(GameLink.created_at.desc()).limit(30))).all()
+    return [render(link) for link in rows]
+
+
+@router.post("",status_code=201)
+async def add_link(body:Create,db:DB,user:Writer):
+    name,tag=body.game_name,body.tag_line
+    puuid=None
+    source="manual"
+    if body.lookup:
+        if demo.enabled():
+            p=demo.player(name,tag,body.platform)
+            name,tag,puuid,source=p["game_name"],p["tag_line"],p["puuid"],"demo"
+        else:
+            key=os.getenv("RIOT_API_KEY","").strip()
+            if not key:raise HTTPException(503,"Для проверки профиля нужен ключ Riot. Можно сохранить ссылку вручную.")
+            shard,routing=PLATFORMS[body.platform]
+            async with httpx.AsyncClient(timeout=10,headers={"X-Riot-Token":key}) as client:
+                p=await riot_get(client,"europe" if routing=="sea" else routing,
+                   f"/riot/account/v1/accounts/by-riot-id/{quote(name,safe='')}/{quote(tag,safe='')}")
+                if not isinstance(p,dict) or not isinstance(p.get("puuid"),str):
+                    raise HTTPException(502,"Riot не вернул идентификатор профиля")
+                puuid=p["puuid"]
+                await riot_get(client,shard,f"/lol/summoner/v4/summoners/by-puuid/{quote(puuid,safe='')}")
+                name,tag,source=p.get("gameName") or name,p.get("tagLine") or tag,"riot_lookup"
+    stmt=select(GameLink).where(GameLink.user_id==user.id,GameLink.platform==body.platform,
+                    GameLink.name_key==name.casefold(),GameLink.tag_key==tag.casefold())
+    existing=await db.scalar(stmt)
+    if existing:
+        if body.lookup:
+            existing.source,existing.puuid=source,puuid
+            await db.commit()
+        return render(existing)
+    item=GameLink(user_id=user.id,platform=body.platform,game_name=name,tag_line=tag,
+                  name_key=name.casefold(),tag_key=tag.casefold(),puuid=puuid,source=source)
+    db.add(item)
+    try:await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        existing=await db.scalar(stmt)
+        if existing:return render(existing)
+        raise HTTPException(409,"Ссылка уже существует") from None
+    return render(item)
+
+
+@router.delete("/{id}")
+async def remove_link(id:str,db:DB,user:Writer):
+    item=await db.get(GameLink,id)
+    if not item or item.user_id!=user.id:raise HTTPException(404,"Ссылка не найдена")
+    await db.delete(item);await db.commit()
+    return {"ok":True}

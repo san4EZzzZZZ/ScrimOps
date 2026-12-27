@@ -1,11 +1,14 @@
 """Real database persistence using isolated SQLite, without Riot or user data."""
 from datetime import datetime, timezone, timedelta
+import asyncio
+from uuid import uuid4
 import os
 import unittest
 from unittest.mock import patch
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -23,7 +26,19 @@ MARKER={"X-ScrimOps-Request":"1"}
 
 class PlatformTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.engine=create_async_engine("sqlite+aiosqlite://",poolclass=StaticPool)
+        pg_url=os.getenv("SCRIMOPS_TEST_POSTGRES_URL")
+        self.admin=None
+        if pg_url:
+            parsed=make_url(pg_url)
+            if parsed.host not in ("localhost","127.0.0.1") or not (parsed.database or "").startswith("scrimops_test"):
+                raise RuntimeError("Integration tests require an isolated localhost scrimops_test database")
+            self.schema="scrimops_test_"+uuid4().hex
+            self.admin=create_async_engine(pg_url)
+            async with self.admin.begin() as conn:
+                await conn.execute(text(f'CREATE SCHEMA "{self.schema}"'))
+            self.engine=create_async_engine(pg_url,connect_args={"server_settings":{"search_path":self.schema}})
+        else:
+            self.engine=create_async_engine("sqlite+aiosqlite://",poolclass=StaticPool)
         self.sessions=async_sessionmaker(self.engine,expire_on_commit=False)
         async with self.engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
@@ -40,6 +55,11 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         for c in self.clients:await c.aclose()
         app.dependency_overrides.clear()
         await self.engine.dispose()
+        if self.admin is not None:
+            # Only the uniquely named schema created by this test instance.
+            async with self.admin.begin() as conn:
+                await conn.execute(text(f'DROP SCHEMA "{self.schema}" CASCADE'))
+            await self.admin.dispose()
 
     async def client(self,name):
         c=httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test",headers=MARKER)
@@ -131,11 +151,14 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         ca,_=await self.client("Atlas");cb,_=await self.client("Flame")
         cc,_=await self.client("Orion");cd,_=await self.client("Nocturne")
         teams=[await self.team(c,n) for c,n in zip((ca,cb,cc,cd),("One","Two","Three","Four"))]
-        r=await ca.post("/api/v1/tournaments",json={"name":"Учебный кубок","platform":"ru","capacity":4,"best_of":1,"starts_at":self.future})
+        with patch.dict(os.environ,{"GAME_PROVIDER":"demo"}):
+            r=await ca.post("/api/v1/tournaments",json={"name":"Учебный кубок","platform":"ru","capacity":4,"best_of":1,"starts_at":self.future})
         self.assertEqual(r.status_code,201,r.text);t=r.json();path=f"/api/v1/tournaments/{t['id']}"
         for cl,team in zip((ca,cb,cc,cd),teams):
             r=await cl.post(path+"/entries",json={"team_id":team["id"]})
             self.assertEqual(r.status_code,201,r.text)
+            r=await ca.post(path+f"/entries/{team['id']}/decision",json={"approve":True})
+            self.assertEqual(r.status_code,200,r.text)
         self.assertEqual((await cb.post(path+"/start")).status_code,403)
         r=await ca.post(path+"/start")
         self.assertEqual(r.status_code,200,r.text);t=r.json()
@@ -227,3 +250,98 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await ca.get("/api/v1/training")).json()[0]["completed"])
         self.assertEqual((await cb.delete(f"/api/v1/training/{id}")).status_code,404)
         self.assertEqual((await ca.delete(f"/api/v1/training/{id}")).status_code,200)
+
+    async def test_tournament_admission_and_roster_rules(self):
+        ca,ua=await self.client("OrgOne");cb,ub=await self.client("CapTwo")
+        a,b=await self.team(ca,"Admission one"),await self.team(cb,"Admission two")
+        body={"name":"Admission Cup","platform":"ru","capacity":2,"best_of":1,"starts_at":self.future}
+        with patch.dict(os.environ,{"GAME_PROVIDER":"riot"}):
+            r=await ca.post("/api/v1/tournaments",json=body);self.assertEqual(r.status_code,201)
+            path=f"/api/v1/tournaments/{r.json()['id']}"
+            self.assertEqual((await ca.post(path+"/entries",json={"team_id":a["id"]})).status_code,409)
+        with patch.dict(os.environ,{"GAME_PROVIDER":"demo"}):
+            r=await ca.post("/api/v1/tournaments",json={**body,"name":"Учебный допуск"});self.assertEqual(r.status_code,201)
+        path=f"/api/v1/tournaments/{r.json()['id']}"
+        r=await ca.post(path+"/entries",json={"team_id":a["id"]});self.assertEqual(r.status_code,201)
+        self.assertEqual(r.json()["entries"][0]["status"],"pending")
+        self.assertEqual((await cb.post(path+f"/entries/{a['id']}/decision",json={"approve":True})).status_code,403)
+        self.assertEqual((await ca.post(path+"/start")).status_code,409)
+        r=await ca.post(path+f"/entries/{a['id']}/decision",json={"approve":True})
+        self.assertEqual(r.json()["admitted_count"],1)
+        r=await cb.post(path+"/entries",json={"team_id":b["id"]});self.assertEqual(r.status_code,201)
+        r=await ca.post(path+f"/entries/{b['id']}/decision",json={"approve":False,"note":"Демо отказ"})
+        self.assertEqual(r.json()["admitted_count"],1)
+        r=await cb.post(path+"/entries",json={"team_id":b["id"]});self.assertEqual(r.status_code,201)
+        r=await ca.post(path+f"/entries/{b['id']}/decision",json={"approve":True})
+        self.assertEqual(r.json()["admitted_count"],2)
+        r=await cb.post(path+f"/entries/{b['id']}/withdraw");self.assertEqual(r.json()["admitted_count"],1)
+        r=await cb.post(path+"/entries",json={"team_id":b["id"]});self.assertEqual(r.status_code,201)
+        r=await ca.post(path+f"/entries/{b['id']}/decision",json={"approve":True})
+        self.assertEqual((await ca.post(path+"/start")).status_code,200)
+
+    @unittest.skipUnless(os.getenv("SCRIMOPS_TEST_POSTGRES_URL"),"PostgreSQL concurrency test")
+    async def test_concurrent_booking_accepts_only_one_overlap(self):
+        ca,_=await self.client("ParallelA");cb,_=await self.client("ParallelB");cc,_=await self.client("ParallelC")
+        a,b,c=await self.team(ca,"Concurrent One"),await self.team(cb,"Concurrent Two"),await self.team(cc,"Concurrent Three")
+        body={"team_id":a["id"],"starts_at":self.future,"duration_minutes":90,"best_of":3}
+        first=(await ca.post("/api/v1/scrims",json={**body,"opponent_id":b["id"]})).json()
+        second=(await ca.post("/api/v1/scrims",json={**body,"opponent_id":c["id"]})).json()
+        res=await asyncio.gather(
+            cb.post(f"/api/v1/scrims/{first['id']}/reply",json={"team_id":b["id"],"expected_version":1,"action":"accept"}),
+            cc.post(f"/api/v1/scrims/{second['id']}/reply",json={"team_id":c["id"],"expected_version":1,"action":"accept"}))
+        self.assertEqual(sorted(r.status_code for r in res),[200,409],[r.text for r in res])
+        self.assertEqual(sum(s["status"]=="confirmed" for s in (await ca.get("/api/v1/scrims")).json()),1)
+
+    @unittest.skipUnless(os.getenv("SCRIMOPS_TEST_POSTGRES_URL"),"PostgreSQL concurrency test")
+    async def test_concurrent_invitation_acceptance_has_one_winner(self):
+        ca,_=await self.client("InviteCaptain");cb,ub=await self.client("InviteOne");cc,uc=await self.client("InviteTwo")
+        a=await self.team(ca,"Concurrent Invite")
+        path=f"/api/v1/teams/{a['id']}/invitations"
+        first=(await ca.post(path,json={"user_id":ub["id"],"position":"MIDDLE"})).json()
+        second=(await ca.post(path,json={"user_id":uc["id"],"position":"MIDDLE"})).json()
+        res=await asyncio.gather(cb.post(f"/api/v1/invitations/{first['id']}/answer",json={"accept":True}),
+                                 cc.post(f"/api/v1/invitations/{second['id']}/answer",json={"accept":True}))
+        self.assertEqual(sorted(r.status_code for r in res),[200,409],[r.text for r in res])
+        self.assertEqual(len((await ca.get(f"/api/v1/teams/{a['id']}")).json()["roster"]),2)
+
+    async def test_tournament_reports_dispute_and_manual_resolution(self):
+        ca,_=await self.client("CupCapA");cb,_=await self.client("CupCapB");cc,_=await self.client("CupViewer")
+        a,b=await self.team(ca,"Cup two A"),await self.team(cb,"Cup two B")
+        with patch.dict(os.environ,{"GAME_PROVIDER":"demo"}):
+            r=await ca.post("/api/v1/tournaments",json={"name":"Cup reports","platform":"ru","capacity":2,"best_of":3,"starts_at":self.future})
+        path=f"/api/v1/tournaments/{r.json()['id']}"
+        for cl,team in ((ca,a),(cb,b)):
+            await cl.post(path+"/entries",json={"team_id":team["id"]})
+            await ca.post(path+f"/entries/{team['id']}/decision",json={"approve":True})
+        r=await ca.post(path+"/start")
+        m=r.json()["matches"][0]
+        endpoint=path+f"/matches/{m['id']}"
+        self.assertEqual((await cc.get(endpoint+"/reports")).status_code,403)
+        r=await ca.post(endpoint+"/reports",json={"team_id":a["id"],"wins_for":2,"wins_against":1,"note":"A note"})
+        self.assertEqual(r.status_code,200,r.text);self.assertEqual(r.json()["matches"][0]["report_state"],"reported")
+        r=await cb.post(endpoint+"/reports",json={"team_id":b["id"],"wins_for":2,"wins_against":1,"note":"B note"})
+        self.assertEqual(r.status_code,200,r.text);m=r.json()["matches"][0]
+        self.assertEqual(m["report_state"],"disputed");self.assertIsNone(m["winner_id"])
+        reports=(await ca.get(endpoint+"/reports")).json()["reports"]
+        self.assertEqual(len(reports),2)
+        self.assertEqual((await cb.post(endpoint+"/score",json={"score_a":2,"score_b":1})).status_code,403)
+        self.assertEqual((await ca.post(endpoint+"/score",json={"score_a":2,"score_b":1})).status_code,409)
+        r=await ca.post(endpoint+"/score",json={"score_a":2,"score_b":1,"reason":"Ручная учебная сверка"})
+        self.assertEqual(r.status_code,200,r.text);self.assertEqual(r.json()["status"],"completed")
+        self.assertEqual(r.json()["matches"][0]["report_state"],"completed")
+
+    async def test_saved_game_reference_is_not_account_verification(self):
+        a,_=await self.client("LinkOne");b,_=await self.client("LinkTwo")
+        body={"game_name":"Raven","tag_line":"RU1","platform":"ru","lookup":True}
+        with patch.dict(os.environ,{"GAME_PROVIDER":"demo","RIOT_API_KEY":""}):
+            r=await a.post("/api/v1/game-accounts",json=body);self.assertEqual(r.status_code,201,r.text)
+            link=r.json()
+            self.assertFalse(link["verified"]);self.assertEqual(link["source"],"demo")
+            r=await a.post("/api/v1/game-accounts",json={**body,"game_name":"raven"})
+            self.assertEqual(r.json()["id"],link["id"])
+            self.assertEqual((await a.post("/api/v1/game-accounts",json={**body,"game_name":"Unknown"})).status_code,404)
+        self.assertEqual((await b.get("/api/v1/game-accounts/me")).json(),[])
+        self.assertEqual((await b.delete("/api/v1/game-accounts/"+link["id"])).status_code,404)
+        with patch.dict(os.environ,{"GAME_PROVIDER":"riot","RIOT_API_KEY":""}):
+            r=await b.post("/api/v1/game-accounts",json={**body,"lookup":False})
+            self.assertEqual(r.status_code,201,r.text);self.assertFalse(r.json()["verified"]);self.assertEqual(r.json()["source"],"manual")

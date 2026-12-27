@@ -555,3 +555,35 @@ async def player_profile(game_name: str, tag_line: str, platform: Platform = Pla
                     "from_cache": False, "cache_saved": updated_at is not None}
         except (KeyError, TypeError, StopIteration):
             raise HTTPException(502, "Riot API вернул некорректные данные") from None
+
+
+@router.get("/matches/{match_id}/timeline")
+async def match_timeline(match_id: str, platform: Platform=Platform.ru,
+                         player_puuid: str|None=Query(None,max_length=128)):
+    """Public match timeline. Never fabricates data or exposes private custom-match events."""
+    import re
+    from app.analytics import make_timeline
+    if demo.enabled():
+        return demo.timeline(match_id,player_puuid,platform.value)
+    shard,routing=PLATFORMS[platform.value]
+    if not re.fullmatch(re.escape(shard.upper())+r"_[0-9]{1,20}",match_id):
+        raise HTTPException(422,"Некорректный ID матча для выбранного сервера")
+    key=os.getenv("RIOT_API_KEY","").strip()
+    if not key:raise HTTPException(503,"RIOT_API_KEY не задан в .env")
+    base=f"/lol/match/v5/matches/{quote(match_id,safe='')}"
+    async with httpx.AsyncClient(timeout=10,headers={"X-Riot-Token":key}) as client:
+        match=await riot_get(client,routing,base)
+        info=match.get("info",{}) if isinstance(match,dict) else {}
+        # Restrict to public queues used by this MVP. Custom/private and other modes require separate authorization.
+        if info.get("queueId") not in {400,420,430,440,450,490}:
+            raise HTTPException(403,"Таймлайн доступен только для поддерживаемых публичных очередей")
+        participants=info.get("participants",[])
+        if not isinstance(participants,list):
+            raise HTTPException(502,"Riot вернул некорректный состав")
+        participants=[p for p in participants if isinstance(p,dict)]
+        if player_puuid and not any(p.get("puuid")==player_puuid for p in participants):
+            raise HTTPException(404,"Игрок не найден в этом матче")
+        timeline=await riot_get(client,routing,base+"/timeline")
+        frames=timeline.get("info",{}).get("frames",[]) if isinstance(timeline,dict) else []
+        if not isinstance(frames,list):raise HTTPException(502,"Riot вернул некорректную временную шкалу")
+        return make_timeline(match_id,participants,[f for f in frames if isinstance(f,dict)],player_puuid,"riot")

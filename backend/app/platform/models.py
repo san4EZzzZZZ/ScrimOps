@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from uuid import uuid4
-from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, UniqueConstraint, CheckConstraint
+from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, UniqueConstraint, CheckConstraint, JSON, true
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -143,6 +143,7 @@ class Tournament(Base):
     capacity: Mapped[int]
     best_of: Mapped[int]
     status: Mapped[str] = mapped_column(String(16), default="registration")
+    demo_mode: Mapped[bool] = mapped_column(Boolean, default=False, server_default=true())
     created_at: Mapped[int] = mapped_column(default=now)
 
 
@@ -150,6 +151,9 @@ class Entry(Base):
     __tablename__ = "scrim_tournament_entries"
     tournament_id: Mapped[str] = mapped_column(ForeignKey("scrim_tournaments.id"), primary_key=True)
     team_id: Mapped[str] = mapped_column(ForeignKey("scrim_teams.id"), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending", server_default="admitted")
+    decision_note: Mapped[str] = mapped_column(Text, default="", server_default="")
+    roster_snapshot: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     created_at: Mapped[int] = mapped_column(default=now)
 
 
@@ -165,6 +169,19 @@ class TournamentMatch(Base):
     score_a: Mapped[int | None] = mapped_column(nullable=True)
     score_b: Mapped[int | None] = mapped_column(nullable=True)
     winner_id: Mapped[str | None] = mapped_column(ForeignKey("scrim_teams.id"), nullable=True)
+    decision_note: Mapped[str] = mapped_column(Text, default="", server_default="")
+    decided_by: Mapped[str | None] = mapped_column(ForeignKey("scrim_users.id",name="fk_tournament_decided_by"), nullable=True)
+    decided_at: Mapped[int | None] = mapped_column(nullable=True)
+
+
+class TournamentReport(Base):
+    __tablename__ = "scrim_tournament_reports"
+    match_id: Mapped[str] = mapped_column(ForeignKey("scrim_tournament_matches.id"), primary_key=True)
+    team_id: Mapped[str] = mapped_column(ForeignKey("scrim_teams.id"), primary_key=True)
+    wins_a: Mapped[int]
+    wins_b: Mapped[int]
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[int] = mapped_column(default=now)
 
 
 class Application(Base):
@@ -200,4 +217,20 @@ class TrainingItem(Base):
     match_id: Mapped[str] = mapped_column(String(100), default="")
     minute: Mapped[int | None] = mapped_column(nullable=True)
     completed: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[int] = mapped_column(default=now)
+
+
+class GameLink(Base):
+    """Saved reference to a public profile. Not proof of Riot account ownership."""
+    __tablename__ = "scrim_game_links"
+    __table_args__=(UniqueConstraint("user_id","platform","name_key","tag_key",name="uq_scrim_saved_game_profile"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("scrim_users.id",ondelete="CASCADE"),index=True)
+    platform: Mapped[str] = mapped_column(String(8))
+    game_name: Mapped[str] = mapped_column(String(80))
+    tag_line: Mapped[str] = mapped_column(String(24))
+    name_key: Mapped[str] = mapped_column(String(80))
+    tag_key: Mapped[str] = mapped_column(String(24))
+    puuid: Mapped[str | None] = mapped_column(String(128),nullable=True)
+    source: Mapped[str] = mapped_column(String(12),default="manual")
     created_at: Mapped[int] = mapped_column(default=now)

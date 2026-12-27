@@ -7,7 +7,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, func
 from .auth import DB, Reader, Writer
-from .models import Tournament, TournamentMatch, Entry, Team, User, now
+from .models import Tournament, TournamentMatch, TournamentReport, Entry, Team, User, Membership, now
+from app import demo
 from .teams import Platform, captain, alert
 from .scrims import valid_score
 
@@ -33,9 +34,34 @@ class Enter(BaseModel):
     team_id: str
 
 
+class Decision(BaseModel):
+    approve: bool
+    note: str = Field(default="", max_length=300)
+
+
 class Score(BaseModel):
     score_a: int=Field(ge=0,le=3)
     score_b: int=Field(ge=0,le=3)
+    reason: str=Field(default="",max_length=1000)
+
+
+class CaptainReport(BaseModel):
+    team_id: str
+    wins_for: int=Field(ge=0,le=3)
+    wins_against: int=Field(ge=0,le=3)
+    note: str=Field(default="",max_length=1000)
+
+
+def report_state(m: TournamentMatch,reports: list[TournamentReport]):
+    if m.winner_id:return "completed"
+    if not reports:return "waiting"
+    if len(reports)==1:return "reported"
+    if (reports[0].wins_a,reports[0].wins_b)==(reports[1].wins_a,reports[1].wins_b):return "matched"
+    return "disputed"
+
+
+async def get_reports(db: DB,match_id: str):
+    return list((await db.scalars(select(TournamentReport).where(TournamentReport.match_id==match_id))).all())
 
 
 async def find(db: DB,id: str,lock: bool=False):
@@ -52,20 +78,50 @@ async def organizer(db: DB,id: str,user: User):
     return t
 
 
+async def roster(db: DB, team_id: str) -> list[dict]:
+    rows=(await db.execute(select(Membership,User).join(User,User.id==Membership.user_id).
+          where(Membership.team_id==team_id).order_by(Membership.position))).all()
+    return [{"user_id":u.id,"handle":u.display_name,"position":m.position} for m,u in rows]
+
+
+def check_roster(t: Tournament, members: list[dict]):
+    if not t.demo_mode and ({m["position"] for m in members}!={"TOP","JUNGLE","MIDDLE","BOTTOM","UTILITY"} or len(members)!=5):
+        raise HTTPException(409,"Для турнира нужен полный состав из пяти игроков")
+
+
+async def check_overlap(db: DB,t: Tournament,team_id: str,members: list[dict]):
+    if t.demo_mode:
+        return
+    player_ids={m["user_id"] for m in members}
+    other_ids=(await db.scalars(select(Entry.team_id).where(Entry.tournament_id==t.id,
+              Entry.team_id!=team_id,Entry.status=="admitted"))).all()
+    if other_ids and await db.scalar(select(Membership.user_id).where(Membership.team_id.in_(other_ids),
+                   Membership.user_id.in_(player_ids)).limit(1)):
+        raise HTTPException(409,"Игрок уже выступает в другой допущенной команде")
+
+
 async def render(db: DB,t: Tournament):
     entries=(await db.execute(select(Entry,Team).join(Team,Team.id==Entry.team_id).
               where(Entry.tournament_id==t.id).order_by(Entry.created_at,Entry.team_id))).all()
     names={team.id:team.name for _,team in entries}
     matches=(await db.scalars(select(TournamentMatch).where(TournamentMatch.tournament_id==t.id).
               order_by(TournamentMatch.round_number,TournamentMatch.slot))).all()
+    reports_by_match={}
+    if matches:
+        for report in (await db.scalars(select(TournamentReport).where(TournamentReport.match_id.in_([m.id for m in matches])))).all():
+            reports_by_match.setdefault(report.match_id,[]).append(report)
     def side(id):return {"id":id,"name":names[id]} if id else None
     return {"id":t.id,"name":t.name,"platform":t.platform,"description":t.description,
             "organizer_id":t.organizer_id,"status":t.status,"starts_at":t.starts_at,
-            "capacity":t.capacity,"best_of":t.best_of,
-            "entries":[{"id":team.id,"name":team.name} for _,team in entries],
+            "capacity":t.capacity,"best_of":t.best_of,"demo_mode":t.demo_mode,
+            "admitted_count":sum(e.status=="admitted" for e,_ in entries),
+            "entries":[{"id":team.id,"name":team.name,"status":e.status,
+                         "roster_count": len(e.roster_snapshot) if t.status!="registration" and e.roster_snapshot else len(await roster(db,team.id))}
+                         for e,team in entries],
             "matches":[{"id":m.id,"round":m.round_number,"slot":m.slot,"team_a":side(m.team_a_id),
                         "team_b":side(m.team_b_id),"score_a":m.score_a,"score_b":m.score_b,
-                        "winner_id":m.winner_id} for m in matches]}
+                        "winner_id":m.winner_id,"report_state":report_state(m,reports_by_match.get(m.id,[])),
+                        "reported_team_ids":[r.team_id for r in reports_by_match.get(m.id,[])]} for m in matches]}
 
 
 @router.get("")
@@ -84,7 +140,7 @@ async def create(body: Create,db: DB,user: Writer):
     start=int(body.starts_at.timestamp())
     if start<=now():raise HTTPException(422,"Выберите будущее время")
     t=Tournament(name=body.name.strip(),platform=body.platform,description=body.description,
-                 starts_at=start,capacity=body.capacity,best_of=body.best_of,organizer_id=user.id)
+                 starts_at=start,capacity=body.capacity,best_of=body.best_of,organizer_id=user.id,demo_mode=demo.enabled())
     if len(t.name)<3:raise HTTPException(422,"Название слишком короткое")
     db.add(t)
     await db.commit()
@@ -94,16 +150,69 @@ async def create(body: Create,db: DB,user: Writer):
 @router.post("/{id}/entries",status_code=201)
 async def enter(id: str,body: Enter,db: DB,user: Writer):
     t=await find(db,id,True)
-    team=await captain(db,body.team_id,user)
-    if await db.get(Entry,(t.id,team.id)):
+    team=await captain(db,body.team_id,user,lock=True)
+    old=await db.get(Entry,(t.id,team.id))
+    if old and old.status in ("pending","admitted"):
         return await render(db,t)
     if t.status!="registration" or t.starts_at<=now():
         raise HTTPException(409,"Регистрация закрыта")
     if team.platform!=t.platform:
         raise HTTPException(422,"Команда на другом сервере")
-    count=await db.scalar(select(func.count()).select_from(Entry).where(Entry.tournament_id==t.id))
-    if count>=t.capacity:raise HTTPException(409,"Свободных мест нет")
-    db.add(Entry(tournament_id=t.id,team_id=team.id))
+    members=await roster(db,team.id)
+    check_roster(t,members)
+    await check_overlap(db,t,team.id,members)
+    count=await db.scalar(select(func.count()).select_from(Entry).where(Entry.tournament_id==t.id,
+                Entry.status.in_(["pending","admitted"])))
+    if count>=t.capacity*3:raise HTTPException(409,"Список заявок заполнен")
+    if old:
+        old.status="pending"
+        old.created_at=now()
+        old.roster_snapshot=members
+        old.decision_note=""
+    else:
+        db.add(Entry(tournament_id=t.id,team_id=team.id,status="pending",roster_snapshot=members))
+    alert(db,t.organizer_id,f"{team.name}: заявка на {t.name}","#tournaments")
+    await db.commit()
+    return await render(db,t)
+
+
+@router.post("/{id}/entries/{team_id}/decision")
+async def decide(id: str,team_id: str,body: Decision,db: DB,user: Writer):
+    t=await organizer(db,id,user)
+    entry=await db.get(Entry,(t.id,team_id))
+    if not entry:
+        raise HTTPException(404,"Заявка не найдена")
+    desired="admitted" if body.approve else "rejected"
+    if entry.status==desired:return await render(db,t)
+    if t.status!="registration" or entry.status not in ("pending","admitted"):
+        raise HTTPException(409,"Заявка больше не рассматривается")
+    team=await db.scalar(select(Team).where(Team.id==team_id).with_for_update())
+    if body.approve:
+        count=await db.scalar(select(func.count()).select_from(Entry).where(Entry.tournament_id==t.id,Entry.status=="admitted"))
+        if count>=t.capacity:
+            raise HTTPException(409,"Все места заняты")
+        members=await roster(db,team_id)
+        check_roster(t,members)
+        await check_overlap(db,t,team_id,members)
+        entry.roster_snapshot=members
+    entry.status=desired
+    entry.decision_note=body.note.strip()
+    alert(db,team.captain_id,f"Заявка на {t.name}: {'допущена' if body.approve else 'отклонена'}"+(f" — {body.note}" if body.note else ""),"#tournaments")
+    await db.commit()
+    return await render(db,t)
+
+
+@router.post("/{id}/entries/{team_id}/withdraw")
+async def withdraw(id: str,team_id: str,db: DB,user: Writer):
+    t=await find(db,id,True)
+    await captain(db,team_id,user)
+    entry=await db.get(Entry,(t.id,team_id))
+    if not entry:raise HTTPException(404,"Заявка не найдена")
+    if t.status!="registration":
+        raise HTTPException(409,"Турнир уже начался")
+    if entry.status not in ("pending","admitted","withdrawn"):
+        raise HTTPException(409,"Заявка больше не активна")
+    entry.status="withdrawn"
     await db.commit()
     return await render(db,t)
 
@@ -112,9 +221,20 @@ async def enter(id: str,body: Enter,db: DB,user: Writer):
 async def start(id: str,db: DB,user: Writer):
     t=await organizer(db,id,user)
     if t.status!="registration":raise HTTPException(409,"Турнир уже запущен")
-    teams=(await db.scalars(select(Entry.team_id).where(Entry.tournament_id==t.id).
+    entries=(await db.scalars(select(Entry).where(Entry.tournament_id==t.id,Entry.status=="admitted").
                             order_by(Entry.created_at,Entry.team_id))).all()
-    if len(teams)!=t.capacity:raise HTTPException(409,"Необходимо набрать все команды")
+    if len(entries)!=t.capacity:raise HTTPException(409,"Необходимо допустить все команды")
+    teams=[e.team_id for e in entries]
+    # Serialize against roster mutations and take the actual snapshot used for this bracket.
+    await db.execute(select(Team).where(Team.id.in_(teams)).order_by(Team.id).with_for_update())
+    seen=set()
+    for entry in entries:
+        members=await roster(db,entry.team_id)
+        check_roster(t,members)
+        ids={m["user_id"] for m in members}
+        if not t.demo_mode and seen & ids:raise HTTPException(409,"Игрок входит в несколько допущенных команд")
+        seen.update(ids)
+        entry.roster_snapshot=members
     rounds=int(math.log2(t.capacity))
     for r in range(1,rounds+1):
         for slot in range(t.capacity//(2**r)):
@@ -126,12 +246,56 @@ async def start(id: str,db: DB,user: Writer):
     return await render(db,t)
 
 
+async def find_match(db: DB,t: Tournament,match_id: str,lock: bool=False):
+    stmt=select(TournamentMatch).where(TournamentMatch.id==match_id,TournamentMatch.tournament_id==t.id)
+    if lock:stmt=stmt.with_for_update()
+    m=await db.scalar(stmt)
+    if not m:raise HTTPException(404,"Матч не найден")
+    return m
+
+
+@router.get("/{id}/matches/{match_id}/reports")
+async def reports(id: str,match_id: str,db: DB,user: Reader):
+    t=await find(db,id)
+    m=await find_match(db,t,match_id)
+    owners=(await db.scalars(select(Team.captain_id).where(Team.id.in_(
+        [i for i in (m.team_a_id,m.team_b_id) if i])))).all()
+    if user.id!=t.organizer_id and user.id not in owners:
+        raise HTTPException(403,"Отчёты доступны организатору и капитанам матча")
+    rows=await get_reports(db,m.id)
+    # Keep internal comments restricted to organizer and submitting captain.
+    own_teams=(await db.scalars(select(Team.id).where(Team.captain_id==user.id))).all()
+    return {"state":report_state(m,rows),"reports":[{"team_id":r.team_id,"wins_a":r.wins_a,"wins_b":r.wins_b,
+        "note":r.note if user.id==t.organizer_id or r.team_id in own_teams else ""} for r in rows],
+        "decision_note":m.decision_note if user.id==t.organizer_id else ""}
+
+
+@router.post("/{id}/matches/{match_id}/reports")
+async def captain_report(id: str,match_id: str,body: CaptainReport,db: DB,user: Writer):
+    t=await find(db,id,True)
+    m=await find_match(db,t,match_id,True)
+    if body.team_id not in (m.team_a_id,m.team_b_id):
+        raise HTTPException(403,"Команда не участвует в этом матче")
+    await captain(db,body.team_id,user)
+    a,b=(body.wins_for,body.wins_against) if body.team_id==m.team_a_id else (body.wins_against,body.wins_for)
+    if not valid_score(t.best_of,a,b):raise HTTPException(422,f"Некорректный счёт BO{t.best_of}")
+    previous=await db.get(TournamentReport,(m.id,body.team_id))
+    if previous:
+        if (previous.wins_a,previous.wins_b,previous.note)==(a,b,body.note):
+            return await render(db,t)
+        raise HTTPException(409,"Отчёт уже отправлен")
+    if t.status!="active" or m.winner_id or not m.team_a_id or not m.team_b_id:
+        raise HTTPException(409,"Матч не принимает отчёты")
+    db.add(TournamentReport(match_id=m.id,team_id=body.team_id,wins_a=a,wins_b=b,note=body.note))
+    alert(db,t.organizer_id,f"{t.name}: получен отчёт капитана","#tournaments")
+    await db.commit()
+    return await render(db,t)
+
+
 @router.post("/{id}/matches/{match_id}/score")
 async def score(id: str,match_id: str,body: Score,db: DB,user: Writer):
     t=await organizer(db,id,user)
-    m=await db.scalar(select(TournamentMatch).where(TournamentMatch.id==match_id,
-                                                   TournamentMatch.tournament_id==t.id).with_for_update())
-    if not m:raise HTTPException(404,"Матч не найден")
+    m=await find_match(db,t,match_id,True)
     if m.winner_id:
         if (m.score_a,m.score_b)==(body.score_a,body.score_b):return await render(db,t)
         raise HTTPException(409,"Счёт уже зафиксирован")
@@ -139,8 +303,15 @@ async def score(id: str,match_id: str,body: Score,db: DB,user: Writer):
         raise HTTPException(409,"Матч ещё не готов")
     if not valid_score(t.best_of,body.score_a,body.score_b):
         raise HTTPException(422,f"Некорректный счёт BO{t.best_of}")
+    rows=await get_reports(db,m.id)
+    agreed=len(rows)==2 and all((r.wins_a,r.wins_b)==(body.score_a,body.score_b) for r in rows)
+    if not agreed and (rows or not t.demo_mode) and not body.reason.strip():
+        raise HTTPException(409,"Нужна причина ручного решения: отчёты отсутствуют или не совпадают со счётом")
     m.score_a,m.score_b=body.score_a,body.score_b
     m.winner_id=m.team_a_id if body.score_a>body.score_b else m.team_b_id
+    m.decision_note=body.reason.strip()
+    m.decided_by=user.id
+    m.decided_at=now()
     if m.round_number==int(math.log2(t.capacity)):
         t.status="completed"
     else:

@@ -66,3 +66,30 @@ def profile(name:str,tag:str,platform:str,count:int)->dict:
             "summoner_level":124,"profile_icon_id":29,"ranks":[{"queueType":"RANKED_SOLO_5x5","tier":"EMERALD","rank":"II",
             "leaguePoints":62,"wins":46,"losses":34}],"matches":matches(p)[:count],
             "updated_at":"2026-12-25T16:00:00+00:00","from_cache":False,"source":"demo"}
+
+
+def timeline(match_id:str,player_puuid:str|None,platform:str):
+    """Produce repeatable fictional frames from the demo scoreboard shape."""
+    from app.analytics import make_timeline
+    if platform!="ru":raise HTTPException(404,"Демо доступно на сервере RU")
+    match=next((m for p in PLAYERS.values() for m in matches(p) if m["id"]==match_id),None)
+    if not match:raise HTTPException(404,"Демонстрационный матч не найден")
+    participants=[]
+    for i,p in enumerate(match["participants"],1):
+        participants.append({"participantId":i,"teamId":p["team_id"],"puuid":p["puuid"],
+                             "teamPosition":p["role"],"kills":p["kills"],"assists":p["assists"]})
+    if player_puuid and not any(p["puuid"]==player_puuid for p in participants):
+        raise HTTPException(404,"Игрок не найден в этом матче")
+    total_seconds=match["duration_seconds"]
+    frames=[]
+    for sec in sorted(set(range(0,total_seconds+1,60))|{total_seconds}):
+        progress=sec/total_seconds
+        data={}
+        for i,p in enumerate(match["participants"],1):
+            # A gentle deterministic tempo curve: demo gold ends at synthetic scoreboard total.
+            team_bias=(1 if p["team_id"]==100 else -1)*(100 if match["win"] else -100)*4*progress*(1-progress)
+            gold=max(500,int(500+(p["gold"]-500)*progress+team_bias))
+            cs=int(p["cs"]*progress)
+            data[str(i)]={"totalGold":gold,"minionsKilled":cs,"jungleMinionsKilled":0}
+        frames.append({"timestamp":sec*1000,"participantFrames":data})
+    return make_timeline(match_id,participants,frames,player_puuid,"demo")

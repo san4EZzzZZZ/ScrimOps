@@ -50,9 +50,9 @@ async def main():
         t=await db.scalar(select(Tournament).where(Tournament.name=="DEMO Winter Cup",Tournament.organizer_id==a.captain_id))
         if t is None:
             t=Tournament(name="DEMO Winter Cup",platform="ru",description="Учебный турнир с ручной сверкой счёта.",
-                         organizer_id=a.captain_id,starts_at=now()+86400,capacity=2,best_of=1)
+                         organizer_id=a.captain_id,starts_at=now()+86400,capacity=2,best_of=1,demo_mode=True)
             db.add(t);await db.flush()
-            db.add_all([Entry(tournament_id=t.id,team_id=team.id) for team in teams])
+            db.add_all([Entry(tournament_id=t.id,team_id=team.id,status="admitted") for team in teams])
         await db.commit()
     await engine.dispose()
     print("Учебные аккаунты: atlas-demo@example.test, raven-demo@example.test.")

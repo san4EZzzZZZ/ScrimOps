@@ -2,9 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 import { GuestHome, SiteFrame } from './guest/GuestHome';
-import { PlatformApp, isPlatformView } from './platform/PlatformApp';
+import { isPlatformView } from './platform/routes';
+const PlatformApp=React.lazy(()=>import('./platform/PlatformApp').then(module=>({default:module.PlatformApp})));
 import { useAuth } from './platform/api';
 import profileStyles from './platform/profile.module.css';
+import { MatchTimeline } from './platform/MatchTimeline';
 import platformStyles from './platform/platform.module.css';
 import { Hero, Field, DataRows, Empty, Message } from './platform/components';
 
@@ -36,7 +38,7 @@ function BuildIcons({player,assets}) {
 function MatchDetails({match, assets}) {
  const participants=match.participants || []; const me=participants.find(p=>p.puuid===match.player_puuid); const teamIds=[...new Set(participants.map(p=>p.team_id))].sort((a,b)=>a===me?.team_id?-1:b===me?.team_id?1:a-b);
  if(!participants.length)return <div className="match-empty">Подробности матча недоступны. Обнови профиль.</div>;
- return <div className="scoreboard">{teamIds.map(teamId=>{const players=participants.filter(p=>p.team_id===teamId);return <section className="score-team" key={teamId}><div className={`score-title ${players[0]?.win?'score-win':'score-loss'}`}><strong>{players[0]?.win?'ПОБЕДА':'ПОРАЖЕНИЕ'} · {teamId===me?.team_id?'ТВОЯ КОМАНДА':'СОПЕРНИКИ'}</strong><span>{players.length} игроков</span></div><div className="score-scroll"><table><thead><tr><th>ИГРОК</th><th>K / D / A</th><th>CS</th><th>УРОН</th><th>СБОРКА</th></tr></thead><tbody>{players.map((p,index)=><tr key={p.puuid || index} className={p.puuid===match.player_puuid?'own-player':''}><td><div className="score-player"><div className="score-champ"><ChampionImage champion={p.champion} id={p.champion_id} assets={assets}/><small>{p.level ?? '—'}</small></div><div><strong>{p.game_name || 'Имя недоступно'}{p.tag_line && <span>#{p.tag_line}</span>}</strong><small>{p.champion || 'Чемпион'}</small></div></div></td><td><b>{p.kills ?? '—'} / {p.deaths ?? '—'} / {p.assists ?? '—'}</b></td><td>{p.cs ?? '—'}</td><td>{p.damage == null?'—':p.damage.toLocaleString('ru-RU')}</td><td><BuildIcons player={p} assets={assets}/></td></tr>)}</tbody></table></div></section>})}<p className="score-note">Предметы и руны показаны такими, какими Riot вернул их по завершении матча.</p></div>
+ return <div className="scoreboard">{teamIds.map(teamId=>{const players=participants.filter(p=>p.team_id===teamId);return <section className="score-team" key={teamId}><div className={`score-title ${players[0]?.win?'score-win':'score-loss'}`}><strong>{players[0]?.win?'ПОБЕДА':'ПОРАЖЕНИЕ'} · {teamId===me?.team_id?'ТВОЯ КОМАНДА':'СОПЕРНИКИ'}</strong><span>{players.length} игроков</span></div><div className="score-scroll"><table><thead><tr><th>ИГРОК</th><th>K / D / A</th><th>CS</th><th>УРОН</th><th>СБОРКА</th></tr></thead><tbody>{players.map((p,index)=><tr key={p.puuid || index} className={p.puuid===match.player_puuid?'own-player':''}><td><div className="score-player"><div className="score-champ"><ChampionImage champion={p.champion} id={p.champion_id} assets={assets}/><small>{p.level ?? '—'}</small></div><div><strong>{p.game_name || 'Имя недоступно'}{p.tag_line && <span>#{p.tag_line}</span>}</strong><small>{p.champion || 'Чемпион'}</small></div></div></td><td><b>{p.kills ?? '—'} / {p.deaths ?? '—'} / {p.assists ?? '—'}</b></td><td>{p.cs ?? '—'}</td><td>{p.damage == null?'—':p.damage.toLocaleString('ru-RU')}</td><td><BuildIcons player={p} assets={assets}/></td></tr>)}</tbody></table></div><div className={profileStyles.mobileScore}>{players.map((p,index)=><details key={p.puuid||index} className={profileStyles.mobileScoreRow}><summary><span className={profileStyles.champ}><ChampionImage champion={p.champion} id={p.champion_id} assets={assets}/><span><strong>{p.game_name||'Игрок'}</strong><small>{p.tag_line?'#'+p.tag_line+' · ':''}{p.champion||'—'}</small></span></span><b>{p.kills??'—'} / {p.deaths??'—'} / {p.assists??'—'}</b></summary><dl><dt>CS</dt><dd>{p.cs??'—'}</dd><dt>Урон</dt><dd>{p.damage==null?'—':p.damage.toLocaleString('ru-RU')}</dd></dl><BuildIcons player={p} assets={assets}/></details>)}</div></section>})}<p className="score-note">Предметы и руны показаны такими, какими Riot вернул их по завершении матча.</p></div>
 }
 function Badge({children}){return <span className="badge">{children}</span>}
 const roles=[['ALL','Все роли'],['TOP','Топ'],['JUNGLE','Лес'],['MIDDLE','Мид'],['BOTTOM','Бот'],['UTILITY','Поддержка']];
@@ -63,15 +65,19 @@ const roleNames={TOP:'Топ',JUNGLE:'Лес',MIDDLE:'Мид',BOTTOM:'Керри
 const rankNames={IRON:'Железо',BRONZE:'Бронза',SILVER:'Серебро',GOLD:'Золото',PLATINUM:'Платина',EMERALD:'Изумруд',DIAMOND:'Алмаз',MASTER:'Мастер',GRANDMASTER:'Грандмастер',CHALLENGER:'Претендент'};
 const matchDate=m=>m.started_at?new Date(m.started_at).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'—';
 function openTraining(profile,matchId,kind){sessionStorage.setItem("scrimops-training-draft",JSON.stringify({player_ref:profile.game_name+"#"+profile.tag_line+" · "+profile.platform.toUpperCase(),match_id:matchId||"",kind:kind||"goal"}));window.location.hash="#training"}
-function NewMatchRow({g,assets,onNote}) {
+function NewMatchRow({g,assets,onNote,platform}) {
+  const [opened,setOpened]=useState(false),[detailTab,setDetailTab]=useState('timeline');
   const result=<span className={profileStyles.result+(g.win?'':' '+profileStyles.loss)}>{g.win?'Победа':'Поражение'}</span>;
   const champ=<span className={profileStyles.champ}><ChampionImage champion={g.champion} id={g.champion_id} assets={assets}/>{g.champion||'Чемпион'}</span>;
   const kills=[g.kills,g.deaths,g.assists].map(v=>v??'—').join(' / ');
   const mode=modes[g.queue_id]||'Другой режим';
-  return <details className={profileStyles.match}><summary>
+  return <details className={profileStyles.match} onToggle={e=>{if(e.currentTarget.open)setOpened(true)}}><summary>
     <div className={profileStyles.desktopMatch}>{champ}<span>{matchDate(g)}</span><span>{mode}</span><span>{roleNames[g.role]||'—'}</span>{result}<span>{kills} ›</span></div>
     <div className={profileStyles.mobileMatch}>{champ}<dl><dt>Дата</dt><dd>{matchDate(g)}</dd><dt>Режим</dt><dd>{mode}</dd><dt>Роль</dt><dd>{roleNames[g.role]||'—'}</dd><dt>Итог</dt><dd>{result}</dd><dt>K / D / A</dt><dd>{kills}</dd></dl></div>
-  </summary><MatchDetails match={g} assets={assets}/>{onNote&&<button className={profileStyles.link} onClick={onNote}>Добавить личную заметку →</button>}</details>;
+  </summary>{opened&&<div className={profileStyles.detailBody}><div className={profileStyles.detailTabs} role="tablist" aria-label="Разбор матча"><button role="tab" aria-selected={detailTab==='timeline'} onClick={()=>setDetailTab('timeline')}>Ход матча</button><button role="tab" aria-selected={detailTab==='scoreboard'} onClick={()=>setDetailTab('scoreboard')}>Составы</button></div>
+  <div hidden={detailTab!=='timeline'}><MatchTimeline matchId={g.id} platform={platform} puuid={g.player_puuid}/></div>
+  {detailTab==='scoreboard'&&<MatchDetails match={g} assets={assets}/>}
+  {onNote&&<button className={profileStyles.link} onClick={onNote}>Добавить личную заметку →</button>}</div>}</details>;
 }
 function ProfileView({profile,games,assets,loading,onRefresh,onNewSearch,historyStatus,onRetry,error,accountName}) {
   const [tab,setTab]=useState('overview'),[filter,setFilter]=useState('all');
@@ -93,7 +99,7 @@ function ProfileView({profile,games,assets,loading,onRefresh,onNewSearch,history
     {(tab==='overview'||tab==='matches')&&<div className={tab==='overview'?profileStyles.overview:undefined}><section className={profileStyles.section}><h2>{tab==='overview'?'Последние матчи':'История матчей'}</h2>
       {tab==='matches'&&<div className={profileStyles.filters}>{[['all','Все'],['wins','Победы'],['losses','Поражения']].map(([v,l])=><button key={v} type="button" aria-pressed={filter===v} onClick={()=>setFilter(v)}>{l}</button>)}</div>}
       <div className={profileStyles.tableHead}><span>Чемпион</span><span>Дата</span><span>Режим</span><span>Роль</span><span>Итог</span><span>K / D / A</span></div>
-      {displayed.length?displayed.map(g=><NewMatchRow key={g.id} g={g} assets={assets} onNote={accountName?()=>openTraining(profile,g.id,"note"):undefined}/>):<p className={profileStyles.empty}>Матчи не найдены.</p>}
+      {displayed.length?displayed.map(g=><NewMatchRow key={g.id} g={g} assets={assets} platform={profile.platform} onNote={accountName?()=>openTraining(profile,g.id,"note"):undefined}/>):<p className={profileStyles.empty}>Матчи не найдены.</p>}
       <p className={profileStyles.note}>{historyStatus||'Загружено матчей: '+total}</p>{historyStatus.startsWith('Ошибка:')&&<button className={profileStyles.link} onClick={onRetry}>Продолжить загрузку</button>}
       {tab==='overview'&&<button className={profileStyles.link} onClick={()=>setTab('matches')}>Вся история матчей →</button>}
     </section>{tab==='overview'&&<aside className={profileStyles.winrate}><h2>Процент побед</h2><div className={profileStyles.rateLine}><span>Последние {last.length} игр</span><strong>{last.length?percentage(last)+'%':'—'}</strong></div><div className={profileStyles.track}><i style={{width:percentage(last)+'%'}}/></div>
@@ -116,10 +122,20 @@ function App(){const auth=useAuth();const [profile,setProfile]=useState(null),[e
  const [assets,setAssets]=useState({version:null,champions:{},items:{},spells:{},runes:{}});
  useEffect(()=>{if(!profile&&view!=='tiers')return;let active=true;async function loadAssets(){try{const get=async path=>{const r=await fetch(path);if(!r.ok)throw Error();return r.json()};const versions=await get(`${dragon}/api/versions.json`);const version=versions[0];if(active)setAssets(v=>({...v,version}));const base=`${dragon}/cdn/${version}/data/ru_RU`;const [champions,items,spells,runes]=await Promise.allSettled([get(`${base}/champion.json`),get(`${base}/item.json`),get(`${base}/summoner.json`),get(`${base}/runesReforged.json`)]);if(active)setAssets({version,champions:champions.status==='fulfilled'?Object.fromEntries(Object.values(champions.value.data).map(c=>[c.key,c.id])):{},items:items.status==='fulfilled'?items.value.data:{},spells:spells.status==='fulfilled'?Object.fromEntries(Object.values(spells.value.data).map(s=>[s.key,s])):{},runes:runes.status==='fulfilled'?Object.fromEntries(runes.value.flatMap(s=>[s,...s.slots.flatMap(x=>x.runes)]).map(r=>[r.id,r])):{}})}catch{/* The page remains usable if artwork is unavailable. */}}loadAssets();return ()=>{active=false}},[view,Boolean(profile)]);
  async function search(name,tag,server,refresh=false){setError('');setLoading(true);if(!refresh)setProfile(null);setFilter('all');try{const res=await fetch(`/api/v1/lol/players/${encodeURIComponent(name)}/${encodeURIComponent(tag)}?platform=${server}&count=10${refresh?'&refresh=true':''}`);const data=await res.json().catch(()=>null);if(!res.ok || !data)throw new Error(typeof data?.detail==='string'?data.detail:'Проверь Riot ID и сервер или повтори поиск позже.');setProfile(data);if(refresh)setHistoryRetry(v=>v+1);}catch(e){setError(e.message || 'Не удалось связаться с сервером');}finally{setLoading(false)}}
+ useEffect(()=>{
+   if(view!=='profile')return;
+   try {
+      const raw=sessionStorage.getItem('scrimops-profile-ref');
+      if(!raw)return;
+      sessionStorage.removeItem('scrimops-profile-ref');
+      const ref=JSON.parse(raw);
+      if(typeof ref.name==='string'&&typeof ref.tag==='string'&&typeof ref.platform==='string')void search(ref.name,ref.tag,ref.platform);
+   } catch{/* Ignore malformed local navigation state. */}
+ },[view]);
  const historyName=profile?.game_name, historyTag=profile?.tag_line, historyPlatform=profile?.platform;
  useEffect(()=>{if(!historyName || !historyTag || !historyPlatform){setHistory([]);setHistoryStatus('');return}const controller=new AbortController();setHistory([]);async function load(){try{while(!controller.signal.aborted){setHistoryStatus('Загружаем историю матчей…');const res=await fetch(`/api/v1/lol/players/${encodeURIComponent(historyName)}/${encodeURIComponent(historyTag)}/history?platform=${encodeURIComponent(historyPlatform)}`,{method:'POST',signal:controller.signal});if(res.status===429){const seconds=Math.min(120,Math.max(1,Number(res.headers.get('Retry-After'))||30));setHistoryStatus(`Лимит Riot API: продолжим через ${seconds} сек.`);await new Promise((resolve,reject)=>{const timer=setTimeout(resolve,seconds*1000);controller.signal.addEventListener('abort',()=>{clearTimeout(timer);reject(new DOMException('Aborted','AbortError'))},{once:true})});continue}const data=await res.json();if(!res.ok)throw new Error(data.detail || 'Ошибка загрузки истории');setHistory(data.matches);if(data.complete){setHistoryStatus('История загружена');return}}}catch(e){if(e.name!=='AbortError')setHistoryStatus(`Ошибка: ${e.message}`)}}load();return ()=>controller.abort()},[historyName,historyTag,historyPlatform,historyRetry]);
  let games=[...new Map([...(profile?.matches || []),...history].map(m=>[m.id,m])).values()].sort((a,b)=>n(b.started_at)-n(a.started_at));
- if (isPlatformView(view)) return <PlatformApp view={view} auth={auth}/>;
+ if (isPlatformView(view)) return <React.Suspense fallback={<SiteFrame accountName={auth.user?.handle}><main className={platformStyles.content}><Empty>Загрузка раздела…</Empty></main></SiteFrame>}><PlatformApp view={view} auth={auth}/></React.Suspense>;
  if (view === 'tiers') {
    return <SiteFrame accountName={auth.user?.handle} active="tiers"><main className={platformStyles.content}><TierList assets={assets}/></main></SiteFrame>;
  }
