@@ -41,3 +41,27 @@ class TierAlgorithm(unittest.TestCase):
         self.assertTrue(valid_match(good));self.assertFalse(valid_match({**good,"queue_id":0}))
         self.assertFalse(valid_match({**good,"duration_seconds":20}))
         self.assertFalse(valid_match({**good,"game_type":"CUSTOM_GAME"}))
+
+    def test_aram_modes_require_complete_non_custom_games(self):
+        players=[{"champion":f"C{i}","champion_id":i+1,"puuid":f"P{i}","role":"","win":i<5} for i in range(10)]
+        for queue in (450,2400):
+            match={"queue_id":queue,"duration_seconds":1200,"started_at":100000,"participants":players}
+            self.assertTrue(valid_match(match))
+            self.assertFalse(valid_match({**match,"participants":players[:9]}))
+            self.assertFalse(valid_match({**match,"queue_id":1700}))
+            self.assertFalse(valid_match({**match,"game_type":"CUSTOM_GAME"}))
+
+    def test_vi_live_like_low_win_rate_never_top_tier(self):
+        # Hypothetical balanced aggregate, not imported U.GG statistics.
+        rows=[{"champion":"Vi","champion_id":254,"role":"JUNGLE","games":100000,"wins":49210},
+              {"champion":"Other","champion_id":1,"role":"JUNGLE","games":100000,"wins":50790}]
+        result=next(x for x in score_rows(rows) if x["champion"]=="Vi")
+        self.assertNotIn(result["tier"],("S","A"))
+
+
+    def test_demo_modes_are_nonnegative_and_distinct(self):
+        for queue in (420,450,2400):
+            rows=demo_tier_rows("ALL",queue)
+            self.assertTrue(all(r["games"]>0 and 0<=r["wins"]<=r["games"] for r in rows))
+            self.assertTrue(any(r["tier"]=="S" for r in score_rows(rows)))
+        self.assertNotEqual(demo_tier_rows("ALL",450),demo_tier_rows("ALL",2400))

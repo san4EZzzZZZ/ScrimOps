@@ -6,7 +6,7 @@ import json
 from sqlalchemy import text
 from app.analytics_patch import normalize_patch
 from app.tier_engine import (ROLES,RANKS,RANK_FILTERS,rank_members,ordered_patches,score_rows,
-                             MIN_GAMES,RANK_WINDOW_MS,VERSION)
+                             MIN_GAMES,RANK_WINDOW_MS,VERSION,QUEUES,UNRANKED_ROLE)
 from app.builds import unpack_archive
 
 DDL=(
@@ -48,18 +48,50 @@ DDL=(
 """CREATE INDEX IF NOT EXISTS ix_collector_archive_patch ON collector_match_archive(platform, (stats->>'game_version'))""",
 )
 
+MODE_DDL=(
+    "ALTER TABLE tier_match ADD COLUMN IF NOT EXISTS queue_id INTEGER NOT NULL DEFAULT 420",
+    "ALTER TABLE collector_pending ADD COLUMN IF NOT EXISTS queue_id INTEGER NOT NULL DEFAULT 420",
+    "ALTER TABLE tier_snapshot ADD COLUMN IF NOT EXISTS queue_id INTEGER NOT NULL DEFAULT 420",
+    """DO $$ BEGIN
+      IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='tier_snapshot'::regclass
+                    AND contype='p' AND pg_get_constraintdef(oid) LIKE '%queue_id%') THEN
+        ALTER TABLE tier_snapshot DROP CONSTRAINT tier_snapshot_pkey;
+        ALTER TABLE tier_snapshot ADD PRIMARY KEY(platform,queue_id,patch,rank_filter);
+      END IF;
+    END $$""",
+    "CREATE INDEX IF NOT EXISTS ix_tier_match_mode_patch ON tier_match(platform,queue_id,patch,started_at)",
+    "CREATE INDEX IF NOT EXISTS ix_pending_mode_order ON collector_pending(platform,queue_id,added_at,match_id)",
+    """CREATE TABLE IF NOT EXISTS collector_mode_scan (
+      platform TEXT NOT NULL,puuid TEXT NOT NULL,queue_id INTEGER NOT NULL,
+      last_discovery_at BIGINT,next_check_at TIMESTAMPTZ,empty_scans INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(platform,puuid,queue_id),
+      FOREIGN KEY(platform,puuid) REFERENCES collector_queue(platform,puuid) ON DELETE CASCADE)""",
+)
+
 async def ensure_tier_tables(db):
     for statement in DDL:await db.execute(text(statement))
+    for statement in MODE_DDL:await db.execute(text(statement))
 
 
 def valid_match(match):
     stamp=match.get("started_at")
     duration=match.get("duration_seconds")
-    return (match.get("queue_id")==420 and match.get("game_type","MATCHED_GAME")=="MATCHED_GAME"
+    queue=match.get("queue_id")
+    participants=match.get("participants")
+    if not (queue in QUEUES and match.get("game_type","MATCHED_GAME")=="MATCHED_GAME"
             and isinstance(stamp,int) and stamp>0 and isinstance(duration,(int,float))
-            and duration>=300 and isinstance(match.get("participants"),list)
-            and any(isinstance(p,dict) and p.get("role") in ROLES and isinstance(p.get("champion_id"),int)
-                    and p["champion_id"]>0 and isinstance(p.get("win"),bool) for p in match["participants"]))
+            and duration>=300 and isinstance(participants,list)):
+        return False
+    def valid(p):
+        return (isinstance(p,dict) and isinstance(p.get("champion_id"),int)
+                and p["champion_id"]>0 and isinstance(p.get("win"),bool))
+    if queue==420:
+        return any(valid(p) and p.get("role") in ROLES for p in participants)
+    # ARAM has no lane assignments. A complete balanced 5v5 sample is essential.
+    return (len(participants)==10 and all(valid(p) and isinstance(p.get("champion"),str)
+            and p["champion"] and isinstance(p.get("puuid"),str) and p["puuid"] for p in participants)
+            and len({p["puuid"] for p in participants})==10
+            and sum(p["win"] for p in participants)==5)
 
 
 async def project_match(db,platform,match_id,match):
@@ -67,11 +99,13 @@ async def project_match(db,platform,match_id,match):
     eligible=bool(match and valid_match(match))
     patch=normalize_patch(match.get("game_version")) if eligible else "unknown"
     stamp=match["started_at"] if eligible else 0
-    bans=match.get("bans") if eligible else None
+    queue=match.get("queue_id",420) if match else 420
+    queue=queue if queue in QUEUES else 420
+    bans=match.get("bans") if eligible and queue==420 else None
     bans=sorted({int(x) for x in bans if isinstance(x,int) and x>0}) if isinstance(bans,list) else None
-    insert=await db.execute(text("""INSERT INTO tier_match(platform,match_id,patch,started_at,bans,eligible)
-      VALUES (:p,:id,:patch,:stamp,CAST(:bans AS integer[]),:eligible)
-      ON CONFLICT DO NOTHING RETURNING match_id"""),{"p":platform,"id":match_id,"patch":patch,"stamp":stamp,"bans":bans,"eligible":eligible})
+    insert=await db.execute(text("""INSERT INTO tier_match(platform,match_id,patch,started_at,bans,eligible,queue_id)
+      VALUES (:p,:id,:patch,:stamp,CAST(:bans AS integer[]),:eligible,:queue)
+      ON CONFLICT DO NOTHING RETURNING match_id"""),{"p":platform,"id":match_id,"patch":patch,"stamp":stamp,"bans":bans,"eligible":eligible,"queue":queue})
     if not insert.scalar_one_or_none() or not eligible:return False
     await db.execute(text("INSERT INTO tier_dirty(platform,patch) VALUES (:p,:patch) ON CONFLICT(platform,patch) DO UPDATE SET patch=EXCLUDED.patch"),{"p":platform,"patch":patch})
     values=[]
@@ -79,8 +113,8 @@ async def project_match(db,platform,match_id,match):
     seen=set()
     for slot,p in enumerate(match["participants"][:10]):
         if not isinstance(p,dict):continue
-        cid=p.get("champion_id");champion=p.get("champion");role=p.get("role");win=p.get("win")
-        if not isinstance(cid,int) or cid<=0 or not isinstance(champion,str) or not champion or role not in ROLES or not isinstance(win,bool):continue
+        cid=p.get("champion_id");champion=p.get("champion");role=p.get("role") if queue==420 else UNRANKED_ROLE;win=p.get("win")
+        if not isinstance(cid,int) or cid<=0 or not isinstance(champion,str) or not champion or role not in (ROLES if queue==420 else (UNRANKED_ROLE,)) or not isinstance(win,bool):continue
         puuid=p.get("puuid")
         if not isinstance(puuid,str) or not puuid:puuid=None
         if puuid and puuid in seen:continue
@@ -89,7 +123,7 @@ async def project_match(db,platform,match_id,match):
     if values:
         await db.execute(text("""INSERT INTO tier_observation(platform,match_id,slot,puuid,champion_id,champion,role,win)
           VALUES (:p,:id,:slot,:puuid,:cid,:champ,:role,:win) ON CONFLICT DO NOTHING"""),values)
-        await db.execute(text("""UPDATE tier_observation o SET ranked_tier=r.tier,rank_distance=abs(r.observed_at-:stamp)
+        if queue==420:await db.execute(text("""UPDATE tier_observation o SET ranked_tier=r.tier,rank_distance=abs(r.observed_at-:stamp)
           FROM collector_rank_snapshots r
           WHERE o.platform=:p AND o.match_id=:id AND r.platform=o.platform AND r.puuid=o.puuid
             AND r.observed_at BETWEEN :lo AND :hi
@@ -123,7 +157,7 @@ async def store_rank_page(db,platform,players,tier,division,stamp):
         changed=await db.execute(text("""UPDATE tier_observation o SET ranked_tier=r.tier,rank_distance=abs(r.observed_at-m.started_at)
            FROM tier_match m, collector_rank_snapshots r
            WHERE o.platform=:p AND o.platform=m.platform AND o.match_id=m.match_id AND o.puuid=ANY(CAST(:ids AS text[]))
-              AND r.platform=o.platform AND r.puuid=o.puuid AND r.day=:day
+              AND m.queue_id=420 AND r.platform=o.platform AND r.puuid=o.puuid AND r.day=:day
               AND abs(r.observed_at-m.started_at)<=:window
               AND (o.rank_distance IS NULL OR abs(r.observed_at-m.started_at)<o.rank_distance) RETURNING m.patch"""),
            {"p":platform,"ids":pids,"day":stamp//21600000,"window":RANK_WINDOW_MS})
@@ -144,38 +178,38 @@ async def project_missing(db,platform,limit=250):
     return len(rows)
 
 
-async def available_patches(db,platform):
-    values=(await db.execute(text("SELECT DISTINCT patch FROM tier_match WHERE platform=:p AND eligible"),{"p":platform})).scalars().all()
+async def available_patches(db,platform,queue_id=420):
+    values=(await db.execute(text("SELECT DISTINCT patch FROM tier_match WHERE platform=:p AND queue_id=:queue AND eligible"),{"p":platform,"queue":queue_id})).scalars().all()
     return ordered_patches(values)
 
 
-async def materialize(db,platform,patch):
+async def materialize(db,platform,patch,queue_id=420):
     """Compute each rank slice from one grouped scan + per-match rank membership.
 
     No rank assignment derived from seed. Bans for rank slices are deliberately null:
     ban information belongs to the whole lobby and cannot be assigned to one rank.
     """
-    params={"p":platform,"patch":patch}
+    params={"p":platform,"patch":patch,"queue":queue_id}
     rows=(await db.execute(text("""SELECT o.ranked_tier,o.champion_id,o.champion,o.role,count(*) AS games,
        count(*) FILTER(WHERE o.win) AS wins FROM tier_observation o JOIN tier_match m USING(platform,match_id)
-       WHERE m.platform=:p AND m.patch=:patch AND m.eligible GROUP BY o.ranked_tier,o.champion_id,o.champion,o.role"""),params)).mappings().all()
+       WHERE m.platform=:p AND m.patch=:patch AND m.queue_id=:queue AND m.eligible GROUP BY o.ranked_tier,o.champion_id,o.champion,o.role"""),params)).mappings().all()
     totals=(await db.execute(text("""SELECT count(*) AS matches,count(*) FILTER(WHERE bans IS NOT NULL) AS ban_sample
-         FROM tier_match WHERE platform=:p AND patch=:patch AND eligible"""),params)).mappings().one()
+         FROM tier_match WHERE platform=:p AND patch=:patch AND queue_id=:queue AND eligible"""),params)).mappings().one()
     ban_rows=(await db.execute(text("""SELECT b,count(*) FROM tier_match m CROSS JOIN LATERAL unnest(m.bans) b
-         WHERE platform=:p AND patch=:patch AND eligible GROUP BY b"""),params)).all()
+         WHERE platform=:p AND patch=:patch AND queue_id=:queue AND eligible GROUP BY b"""),params)).all()
     ban_map={int(k):int(v) for k,v in ban_rows}
     # Counts of distinct matches for each rank/filter, not sums of rows.
     memberships=(await db.execute(text("""SELECT ranked_tier,count(DISTINCT o.match_id) AS n
          FROM tier_observation o JOIN tier_match m USING(platform,match_id)
-         WHERE m.platform=:p AND m.patch=:patch AND m.eligible AND o.ranked_tier IS NOT NULL GROUP BY ranked_tier"""),params)).all()
+         WHERE m.platform=:p AND m.patch=:patch AND m.queue_id=:queue AND m.eligible AND o.ranked_tier IS NOT NULL GROUP BY ranked_tier"""),params)).all()
     match_counts=dict(memberships)
     group_counts=(await db.execute(text("""SELECT count(DISTINCT o.match_id) FILTER(WHERE o.ranked_tier IN ('EMERALD','DIAMOND','MASTER','GRANDMASTER','CHALLENGER')) AS emerald,
       count(DISTINCT o.match_id) FILTER(WHERE o.ranked_tier IN ('DIAMOND','MASTER','GRANDMASTER','CHALLENGER')) AS diamond,
       count(DISTINCT o.match_id) FILTER(WHERE o.ranked_tier IN ('MASTER','GRANDMASTER','CHALLENGER')) AS master
-      FROM tier_observation o JOIN tier_match m USING(platform,match_id) WHERE m.platform=:p AND m.patch=:patch AND m.eligible"""),params)).mappings().one()
+      FROM tier_observation o JOIN tier_match m USING(platform,match_id) WHERE m.platform=:p AND m.patch=:patch AND m.queue_id=:queue AND m.eligible"""),params)).mappings().one()
     match_counts.update({"EMERALD_PLUS":group_counts["emerald"],"DIAMOND_PLUS":group_counts["diamond"],"MASTER_PLUS":group_counts["master"]})
     snapshots=[]
-    for rank in RANK_FILTERS:
+    for rank in (RANK_FILTERS if queue_id==420 else ("ALL",)):
         combined={}
         for r in rows:
             if rank!="ALL" and r["ranked_tier"] not in rank_members(rank):continue
@@ -187,34 +221,37 @@ async def materialize(db,platform,patch):
                 "tiers":score_rows(combined.values(),bans=ban_map if rank=="ALL" else None,
                                    ban_sample=totals["ban_sample"] if rank=="ALL" else 0)}
         snapshots.append({**params,"rank":rank,"version":VERSION,"payload":json.dumps(public,ensure_ascii=False,separators=(",",":"))})
-    await db.execute(text("""INSERT INTO tier_snapshot(platform,patch,rank_filter,version,payload)
-        VALUES (:p,:patch,:rank,:version,CAST(:payload AS jsonb)) ON CONFLICT(platform,patch,rank_filter)
+    await db.execute(text("""INSERT INTO tier_snapshot(platform,queue_id,patch,rank_filter,version,payload)
+        VALUES (:p,:queue,:patch,:rank,:version,CAST(:payload AS jsonb)) ON CONFLICT(platform,queue_id,patch,rank_filter)
         DO UPDATE SET payload=EXCLUDED.payload,version=EXCLUDED.version,generated_at=now()"""),snapshots)
     return int(totals["matches"])
 
 
 async def refresh_platform(db,platform,backfill=250):
-    """Worker transaction. Recent four observed patch snapshots are replaced atomically."""
+    """Refresh four observed patches independently for each queue."""
     if backfill:await project_missing(db,platform,backfill)
-    patches=await available_patches(db,platform)
     dirty=set((await db.execute(text("SELECT patch FROM tier_dirty WHERE platform=:p FOR UPDATE"),{"p":platform})).scalars())
-    existing=set((await db.execute(text("SELECT patch FROM tier_snapshot WHERE platform=:p AND rank_filter='ALL' AND version=:v"),{"p":platform,"v":VERSION})).scalars())
-    for patch in patches:
-        if patch in dirty or patch not in existing:
-            await materialize(db,platform,patch)
-            await db.execute(text("DELETE FROM tier_dirty WHERE platform=:p AND patch=:patch"),{"p":platform,"patch":patch})
-    await db.execute(text("""DELETE FROM tier_snapshot WHERE platform=:p AND NOT(patch=ANY(CAST(:patches AS text[])))"""),{"p":platform,"patches":patches})
-    return patches
+    ranked_patches=[]
+    for queue in QUEUES:
+        patches=await available_patches(db,platform,queue)
+        if queue==420:ranked_patches=patches
+        existing=set((await db.execute(text("SELECT patch FROM tier_snapshot WHERE platform=:p AND queue_id=:queue AND rank_filter='ALL' AND version=:v"),{"p":platform,"queue":queue,"v":VERSION})).scalars())
+        for patch in patches:
+            if patch in dirty or patch not in existing:
+                await materialize(db,platform,patch,queue)
+        await db.execute(text("DELETE FROM tier_snapshot WHERE platform=:p AND queue_id=:queue AND NOT(patch=ANY(CAST(:patches AS text[])))"),{"p":platform,"queue":queue,"patches":patches})
+    # Delete only the locked dirty markers, preserving concurrently inserted patches.
+    if dirty:await db.execute(text("DELETE FROM tier_dirty WHERE platform=:p AND patch=ANY(CAST(:patches AS text[]))"),{"p":platform,"patches":list(dirty)})
+    return ranked_patches
 
 
-async def read_tiers(db,platform,patch,rank,role):
-    # Snapshot reads are tiny and indexed; API never recrawls Riot or scans the archive.
-    available=(await db.execute(text("""SELECT DISTINCT patch FROM tier_snapshot WHERE platform=:p AND version=:v"""),
-         {"p":platform,"v":VERSION})).scalars().all()
+async def read_tiers(db,platform,patch,rank,role,queue_id=420):
+    available=(await db.execute(text("SELECT DISTINCT patch FROM tier_snapshot WHERE platform=:p AND queue_id=:queue AND version=:v"),
+         {"p":platform,"queue":queue_id,"v":VERSION})).scalars().all()
     available=ordered_patches(available)
     selected=available[0] if patch=="auto" and available else "unknown" if patch=="auto" else patch
-    row=(await db.execute(text("""SELECT payload,generated_at FROM tier_snapshot WHERE platform=:p AND patch=:patch
-        AND rank_filter=:rank AND version=:v"""),{"p":platform,"patch":selected,"rank":rank,"v":VERSION})).mappings().first() if selected in available else None
+    row=(await db.execute(text("""SELECT payload,generated_at FROM tier_snapshot WHERE platform=:p AND queue_id=:queue AND patch=:patch
+        AND rank_filter=:rank AND version=:v"""),{"p":platform,"queue":queue_id,"patch":selected,"rank":rank,"v":VERSION})).mappings().first() if selected in available else None
     result=dict(row["payload"]) if row else {"matches_analyzed":0,"observations":0,"min_games":MIN_GAMES,"tiers":[]}
     result["tiers"]=[r for r in result["tiers"] if role=="ALL" or r["role"]==role]
     result["observations"]=sum(r["games"] for r in result["tiers"])
@@ -229,7 +266,7 @@ async def indexed_build_matches(db,platform,patch,rank,champion,role,limit=600):
     rows=(await db.execute(text("""WITH chosen AS (
         SELECT o.match_id,array_agg(o.slot) slots,m.started_at
         FROM tier_observation o JOIN tier_match m USING(platform,match_id)
-        WHERE m.platform=:p AND m.patch=:patch AND m.eligible AND lower(o.champion)=lower(:champ)
+        WHERE m.platform=:p AND m.patch=:patch AND m.queue_id=420 AND m.eligible AND lower(o.champion)=lower(:champ)
           AND (:role='ALL' OR o.role=:role)
           AND (:rank='ALL' OR o.ranked_tier=ANY(CAST(:ranks AS text[])))
         GROUP BY o.match_id,m.started_at ORDER BY m.started_at DESC,o.match_id LIMIT :lim)

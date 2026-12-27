@@ -6,7 +6,7 @@ import os
 import re
 from urllib.parse import urlparse
 
-PUBLIC_QUEUES = frozenset({400, 420, 430, 440, 450, 490})
+PUBLIC_QUEUES = frozenset({400, 420, 430, 440, 450, 490, 2400})
 
 
 def public_match(info):

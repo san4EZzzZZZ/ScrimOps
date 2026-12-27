@@ -256,19 +256,24 @@ PATCH_PATTERN="^(auto|unknown|DEMO|[0-9]{1,4}[.][0-9]{1,4})$"
 async def champion_tiers(platform: Platform=Platform.ru,
                          role:str=Query("ALL",pattern="^(ALL|TOP|JUNGLE|MIDDLE|BOTTOM|UTILITY)$"),
                          patch:str=Query("auto",pattern=PATCH_PATTERN),
-                         rank:str=Query("ALL",pattern="^(ALL|IRON|BRONZE|SILVER|GOLD|PLATINUM|EMERALD|DIAMOND|MASTER|GRANDMASTER|CHALLENGER|EMERALD_PLUS|DIAMOND_PLUS|MASTER_PLUS)$")):
-    from app.tier_engine import demo_tier_rows,score_rows,MIN_GAMES
+                         rank:str=Query("ALL",pattern="^(ALL|IRON|BRONZE|SILVER|GOLD|PLATINUM|EMERALD|DIAMOND|MASTER|GRANDMASTER|CHALLENGER|EMERALD_PLUS|DIAMOND_PLUS|MASTER_PLUS)$"),
+                         mode:str=Query("ranked",pattern="^(ranked|aram|aram_mayhem)$")):
+    from app.tier_engine import demo_tier_rows,score_rows,MIN_GAMES,MODES
     from app.tier_store import read_tiers
+    queue_id=MODES[mode]
+    if queue_id!=420 and (role!="ALL" or rank!="ALL"):
+        raise HTTPException(422,"Ранги и позиции доступны только для рейтинговой очереди")
+    scope={"mode":mode,"queue_id":queue_id,"rank":rank,"role":role,"platform":platform.value}
     if demo.enabled():
-        rows=demo_tier_rows(rank) if platform.value=="ru" and patch in ("auto","DEMO") else []
-        return {"platform":platform.value,"role":role,"rank":rank,"patch":"DEMO" if patch in ("auto","DEMO") else patch,
-                "available_patches":["DEMO"] if platform.value=="ru" else [],"source":"demo",
+        rows=demo_tier_rows(rank,queue_id) if platform.value=="ru" and patch in ("auto","DEMO") else []
+        return {**scope,"patch":"DEMO" if patch in ("auto","DEMO") else patch,
+                "available_patches":["DEMO"] if platform.value=="ru" else [],"source":"demo","synthetic":True,
                 "matches_analyzed":sum(r["games"] for r in rows)//10,"min_games":MIN_GAMES,
                 "observations":sum(r["games"] for r in rows if role=="ALL" or r["role"]==role),"tiers":score_rows(rows,role),"updated_at":None}
     try:
         async with SessionLocal() as session:
-            data=await read_tiers(session,platform.value,patch,rank,role)
-        return {**data,"platform":platform.value,"role":role,"rank":rank,"queue":"RANKED_SOLO_5x5","source":"stored_matches"}
+            data=await read_tiers(session,platform.value,patch,rank,role,queue_id)
+        return {**data,**scope,"queue":{420:"RANKED_SOLO_5x5",450:"ARAM",2400:"ARAM_MAYHEM"}[queue_id],"source":"stored_matches","synthetic":False}
     except (SQLAlchemyError,OSError):
         logger.exception("Не удалось прочитать тир-лист")
         raise HTTPException(503,"Тир-лист временно недоступен") from None

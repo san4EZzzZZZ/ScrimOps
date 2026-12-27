@@ -924,6 +924,77 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await db.scalar(text("SELECT count(*) FROM tier_snapshot")),0)
             self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_rank_snapshots WHERE puuid='gold'")),0)
 
+    async def test_mode_collector_discovery_and_pending_are_independent(self):
+        if not self.admin:self.skipTest("PostgreSQL mode collection")
+        from app import collector
+        from unittest.mock import AsyncMock
+        stamp=int(datetime.now(timezone.utc).timestamp()*1000)
+        with patch.multiple(collector,SessionLocal=self.sessions,PLATFORM="ru",TIMELINE_PERCENT=0):
+            await collector.init_policy()
+            await collector.set_state("starting")
+            async with self.sessions.begin() as db:
+                await db.execute(text("INSERT INTO collector_queue(platform,puuid) VALUES ('ru','seed')"))
+            fake=AsyncMock()
+            fake.get.side_effect=[["RU_151"],["RU_152"]]
+            self.assertEqual(await collector.discover_matches(fake,"europe","seed",queue_id=450),1)
+            self.assertEqual(await collector.discover_matches(fake,"europe","seed",queue_id=2400),1)
+            paths=[call.args[1] for call in fake.get.await_args_list]
+            self.assertIn("queue=450",paths[0]);self.assertIn("queue=2400",paths[1])
+            self.assertIsNone(await collector.next_player(queue_id=450))
+            self.assertIsNotNone(await collector.next_player(queue_id=420))
+            players=[{"puuid":"seed" if i==0 else f"p{i}","championId":i+1,"championName":f"C{i}","win":i<5,"teamPosition":""} for i in range(10)]
+            fake.get.side_effect=[{"info":{"queueId":450,"gameDuration":1800,"gameStartTimestamp":stamp,"gameVersion":"16.24.1","participants":players}}]
+            self.assertEqual(await collector.drain_pending(fake,"europe",1,queue_id=450),0)
+            async with self.sessions.begin() as db:
+                self.assertEqual(await db.scalar(text("SELECT queue_id FROM collector_pending")),2400)
+                self.assertEqual(await db.scalar(text("SELECT queue_id FROM tier_match")),450)
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_mode_scan")),2)
+
+    async def test_independent_aram_modes_and_ranked_snapshots(self):
+        if not self.admin:self.skipTest("PostgreSQL mode isolation")
+        import json
+        from app import lol,collector
+        from app.tier_store import ensure_tier_tables,project_match,refresh_platform,read_tiers,store_rank_page,indexed_build_matches
+        stamp=int(datetime.now(timezone.utc).timestamp()*1000)
+        async with self.sessions.begin() as db:
+            await lol.ensure_collector_tables(db);await ensure_tier_tables(db)
+            await store_rank_page(db,"ru",[{"puuid":"p0"}],"GOLD","I",stamp)
+            for queue,mid,version,vi_win in [(420,"RU_1","16.24.1",False),(450,"RU_2","16.24.1",True),(2400,"RU_3","16.24.1",False),(450,"RU_4","16.25.1",True)]:
+                participants=[{"puuid":f"p{i}","champion_id":254 if i==0 else i,"champion":"Vi" if i==0 else f"C{i}",
+                               "role":"JUNGLE" if queue==420 else "", "win":(i<5)==vi_win} for i in range(10)]
+                match={"id":mid,"queue_id":queue,"game_version":version,"started_at":stamp,"duration_seconds":1200,"participants":participants,"bans":[254]}
+                payload,stats=lol.pack_collector_match(match)
+                await db.execute(text("INSERT INTO collector_match_archive(platform,match_id,payload,stats) VALUES ('ru',:id,:payload,CAST(:stats AS jsonb))"),{"id":mid,"payload":payload,"stats":json.dumps(stats)})
+                self.assertTrue(await project_match(db,"ru",mid,match))
+            await store_rank_page(db,"ru",[{"puuid":"p1"}],"EMERALD","I",stamp)
+            await refresh_platform(db,"ru")
+            for queue,expected,patch_name in [(420,0,"16.24"),(450,100,"16.25"),(2400,0,"16.24")]:
+                result=await read_tiers(db,"ru","auto","ALL","ALL",queue)
+                vi=next(x for x in result["tiers"] if x["champion"]=="Vi")
+                self.assertEqual(result["patch"],patch_name)
+                self.assertEqual(vi["win_rate"],expected)
+                self.assertEqual(result["matches_analyzed"],1)
+                if queue!=420:
+                    self.assertEqual(vi["role"],"ARAM");self.assertIsNone(vi["ban_rate"])
+                    self.assertEqual(result["observations"],10)
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM tier_observation o JOIN tier_match m USING(platform,match_id) WHERE m.queue_id<>420 AND o.ranked_tier IS NOT NULL")),0)
+            _,_,matches,_,_=await indexed_build_matches(db,"ru","auto","ALL","Vi","ALL")
+            self.assertEqual([m["id"] for m in matches],["RU_1"])
+        with patch.object(collector,"SessionLocal",self.sessions):
+            self.assertEqual(await collector.patch_plan(450),(collector.ARAM_TARGET-1,[]))
+            self.assertEqual(await collector.patch_plan(2400),(collector.MAYHEM_TARGET-1,[]))
+        c=httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test");self.clients.append(c)
+        with patch.dict(os.environ,{"GAME_PROVIDER":"riot"}),patch.object(lol,"SessionLocal",self.sessions):
+            for mode in ("ranked","aram","aram_mayhem"):
+                result=await c.get("/api/v1/lol/champions/tiers",params={"mode":mode})
+                self.assertEqual(result.status_code,200,result.text);self.assertEqual(result.json()["mode"],mode)
+            self.assertEqual((await c.get("/api/v1/lol/champions/tiers?mode=aram&rank=GOLD")).status_code,422)
+            self.assertEqual((await c.get("/api/v1/lol/champions/tiers?mode=aram_mayhem&role=TOP")).status_code,422)
+        with patch.dict(os.environ,{"GAME_PROVIDER":"demo"}):
+            result=(await c.get("/api/v1/lol/champions/tiers?mode=aram_mayhem")).json()
+            self.assertTrue(result["synthetic"]);self.assertEqual(result["source"],"demo")
+            self.assertTrue(all(x["role"]=="ARAM" for x in result["tiers"]))
+
     async def test_sampled_timeline_feature_ingestion_and_build_api(self):
         if not self.admin:self.skipTest("PostgreSQL timeline integration")
         from app import collector,lol

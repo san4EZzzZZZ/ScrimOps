@@ -11,7 +11,11 @@ RANK_FILTERS=("ALL",*RANKS,"EMERALD_PLUS","DIAMOND_PLUS","MASTER_PLUS")
 RANK_GROUPS={"EMERALD_PLUS":RANKS[5:],"DIAMOND_PLUS":RANKS[6:],"MASTER_PLUS":RANKS[7:]}
 MIN_GAMES=80
 RANK_WINDOW_MS=48*3600*1000
-VERSION=2
+VERSION=3
+MODES={"ranked":420,"aram":450,"aram_mayhem":2400}
+QUEUES=tuple(MODES.values())
+MODE_BY_QUEUE={value:key for key,value in MODES.items()}
+UNRANKED_ROLE="ARAM"
 
 
 def rank_members(rank):
@@ -66,7 +70,7 @@ def score_rows(rows, role="ALL", bans=None, ban_sample=0):
     return ranked
 
 
-def demo_tier_rows(rank):
+def demo_tier_rows(rank,queue_id=420):
     """Explicitly fictional aggregate counts for the review interface only."""
     pool={
       "TOP":[("Aatrox",266),("Garen",86),("Darius",122),("Fiora",114),("Ornn",516),("Jax",24),("Malphite",54),("Shen",98),("Camille",164),("Teemo",17)],
@@ -75,13 +79,16 @@ def demo_tier_rows(rank):
       "BOTTOM":[("Jinx",222),("Ezreal",81),("Ashe",22),("KaiSa",145),("Caitlyn",51),("Jhin",202),("Lucian",236),("Xayah",498),("Sivir",15),("KogMaw",96)],
       "UTILITY":[("Thresh",412),("Nautilus",111),("Leona",89),("Lulu",117),("Nami",267),("Braum",201),("Janna",40),("Rakan",497),("Zilean",26),("Sona",37)]
     }
+    if queue_id!=420:
+        # Only fictional fixtures; never claim an ARAM champion has a live rank.
+        pool={UNRANKED_ROLE:list(dict.fromkeys(c for group in pool.values() for c in group))}
     rates=(.565,.548,.526,.511,.5,.49,.482,.47,.45,.44)
     factor=1 if rank=="ALL" else .45 if rank.endswith("_PLUS") else .23
     rows=[]
-    shift=0 if rank=="ALL" else RANK_FILTERS.index(rank)%len(rates)
+    shift=(0 if rank=="ALL" else RANK_FILTERS.index(rank)%len(rates))+{420:0,450:3,2400:6}[queue_id]
     for role,champions in pool.items():
         for i,(name,cid) in enumerate(champions):
-            n=int((1800-i*105)*factor)
+            n=int((max(300,1800-i*25) if queue_id!=420 else 1800-i*105)*factor)
             if name=="Zilean":n=int(280*factor)
             p=rates[(i+shift)%len(rates)]
             rows.append({"champion":name,"champion_id":cid,"role":role,"games":n,"wins":round(n*p)})
