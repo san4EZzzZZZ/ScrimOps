@@ -629,6 +629,26 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
             async with self.sessions.begin() as db:
                 self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_match_archive")),1)
 
+    async def test_analytics_patch_isolation_on_real_postgres(self):
+        if not self.admin:self.skipTest("PostgreSQL analytics integration")
+        from app import lol
+        import json
+        stamp=int(datetime.now(timezone.utc).timestamp()*1000)
+        async with self.sessions.begin() as db:
+            await lol.ensure_collector_tables(db)
+            for version,match_id,win,item in [('16.9.4','RU_OLDPATCH',True,1001),('16.10.1','RU_NEWPATCH',False,2003),('bad-version','RU_UNKNOWN',True,3001)]:
+                row={'id':match_id,'game_version':version,'queue_id':420,'duration_seconds':1850,'started_at':stamp,'participants':[{'champion':'Ahri','champion_id':103,'role':'MIDDLE','win':win,'items':[item],'summoner_spells':[4,14]}]}
+                payload,stats=lol.pack_collector_match(row)
+                await db.execute(text("INSERT INTO collector_match_archive (platform,match_id,payload,stats) VALUES ('ru',:id,:payload,CAST(:stats AS jsonb))"),{'id':match_id,'payload':payload,'stats':json.dumps(stats)})
+        c=httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test");self.clients.append(c)
+        with patch.dict(os.environ,{'GAME_PROVIDER':'riot'}),patch.object(lol,'SessionLocal',self.sessions):
+            v=await c.get('/api/v1/lol/champions/tiers?platform=ru&role=MIDDLE');self.assertEqual(v.status_code,200,v.text);v=v.json()
+            self.assertEqual(v['patch'],'16.10');self.assertEqual(v['available_patches'],['16.10','16.9','unknown']);self.assertEqual(v['matches_analyzed'],1);self.assertEqual(v['tiers'][0]['win_rate'],0)
+            old=(await c.get('/api/v1/lol/champions/tiers?platform=ru&role=MIDDLE&patch=16.9')).json();self.assertEqual(old['tiers'][0]['win_rate'],100)
+            for patch_name,item in [('auto',2003),('16.9',1001),('unknown',3001)]:
+                result=await c.get('/api/v1/lol/champions/builds',params={'champion':'Ahri','platform':'ru','role':'MIDDLE','patch':patch_name})
+                self.assertEqual(result.status_code,200,result.text);v=result.json();self.assertEqual(v['observations'],1);self.assertEqual(v['sets'][0]['item_ids'],[item]);self.assertEqual(v['spell_observations'],1)
+
     async def test_observed_builds_reads_real_postgres_archive(self):
         import json
         import time

@@ -19,11 +19,11 @@ class TierTests(unittest.TestCase):
 
     def test_threshold_and_tier(self):
         matches = [{"participants": [{"champion_id": champion, "champion": f"C{champion}",
-                                      "role": "MIDDLE", "win": i < (20 if champion == 1 else 15)}
-                                     for champion in range(1, 11)]} for i in range(30)]
+                                      "role": "MIDDLE", "win": i < (65 if champion == 1 else 50)}
+                                     for champion in range(1, 11)]} for i in range(100)]
         result = calculate_tiers(matches)
         self.assertEqual(result[0]["tier"], "S")
-        self.assertEqual(result[0]["games"], 30)
+        self.assertEqual(result[0]["games"], 100)
 
     def test_missing_bans_and_sample_uncertainty(self):
         games = [{"participants": [{"champion_id": 1, "champion": "Annie", "role": "MIDDLE", "win": True}]}]

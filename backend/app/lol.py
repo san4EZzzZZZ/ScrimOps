@@ -191,6 +191,8 @@ def normalize_match(match_id, info, puuid):
     }
 
 
+TIER_MIN_GAMES=100
+
 def calculate_tiers(matches, role="ALL"):
     """Summarize and conservatively rank champion/role observations."""
     stats = {}
@@ -233,9 +235,9 @@ def calculate_tiers(matches, role="ALL"):
             score += min(ban_rate, 50) * .02
         results.append({**entry, "win_rate": round(p*100, 1), "pick_rate": round(pick_rate, 1),
                         "ban_rate": round(ban_rate, 1) if ban_rate is not None else None,
-                        "confidence_low": round(lower, 1), "score": round(score, 2), "tier": None})
+                        "confidence_low": round(lower, 1), "sample_status":"small" if n<TIER_MIN_GAMES else "provisional" if n<400 else "larger", "score": round(score, 2), "tier": None})
     for position in {entry["role"] for entry in results}:
-        eligible = sorted((e for e in results if e["role"] == position and e["games"] >= 30),
+        eligible = sorted((e for e in results if e["role"] == position and e["games"] >= TIER_MIN_GAMES),
                           key=lambda e: (-e["score"], -e["games"], e["champion"]))
         if len(eligible) < 10:
             continue
@@ -245,14 +247,20 @@ def calculate_tiers(matches, role="ALL"):
     return sorted(results, key=lambda x: (x["tier"] is None, -x["score"], -x["games"], x["champion"]))
 
 
+from app.analytics_patch import choose_patch,normalize_patch,sql_patch
+
+PATCH_PATTERN="^(auto|unknown|DEMO|[0-9]{1,4}[.][0-9]{1,4})$"
+
 @router.get("/champions/tiers")
 async def champion_tiers(platform: Platform = Platform.ru,
-                         role: str = Query("ALL", pattern="^(ALL|TOP|JUNGLE|MIDDLE|BOTTOM|UTILITY)$")):
+                         role: str = Query("ALL", pattern="^(ALL|TOP|JUNGLE|MIDDLE|BOTTOM|UTILITY)$"),patch:str=Query("auto",pattern=PATCH_PATTERN)):
     if demo.enabled():
         matches = demo.matches(demo.player("Raven","RU1")) if platform.value == "ru" else []
         matches = [m for m in matches if m["queue_id"]==420]
-        return {"platform":platform.value,"role":role,"matches_analyzed":len(matches),"days":30,"min_games":30,
-                "queue":"RANKED_SOLO_5x5","ban_sample":len(matches),"tiers":calculate_tiers(matches,role),"source":"demo"}
+        selected,available=choose_patch((m.get("game_version") for m in matches),patch)
+        matches=[m for m in matches if normalize_patch(m.get("game_version"))==selected]
+        return {"platform":platform.value,"role":role,"matches_analyzed":len(matches),"days":30,"min_games":TIER_MIN_GAMES,
+                "queue":"RANKED_SOLO_5x5","ban_sample":len(matches),"tiers":calculate_tiers(matches,role),"source":"demo","patch":selected,"available_patches":available}
     try:
         async with SessionLocal.begin() as session:
             await ensure_history(session)
@@ -279,12 +287,14 @@ async def champion_tiers(platform: Platform = Platform.ru,
                     AND (match->>'started_at')::bigint >= :since
                     AND (match->>'duration_seconds') ~ '^[0-9]+$'
                     AND (match->>'duration_seconds')::int >= 300
-                ORDER BY match->>'id', CASE WHEN jsonb_typeof(match->'bans') = 'array' THEN 0 ELSE 1 END
+                ORDER BY match->>'id', CASE WHEN (match->>'game_version') ~ '^[0-9]+[.][0-9]+' THEN 0 ELSE 1 END, CASE WHEN jsonb_typeof(match->'bans') = 'array' THEN 0 ELSE 1 END
             """), {"platform": platform.value,
                      "since": int((datetime.now(timezone.utc).timestamp() - 30 * 86400) * 1000)})
             matches = [row[0] for row in result]
+        selected,available=choose_patch((m.get("game_version") for m in matches),patch)
+        matches=[m for m in matches if normalize_patch(m.get("game_version"))==selected]
         return {"platform": platform.value, "role": role, "matches_analyzed": len(matches),
-                "days": 30, "min_games": 30, "queue": "RANKED_SOLO_5x5",
+                "days": 30, "min_games": TIER_MIN_GAMES, "queue": "RANKED_SOLO_5x5", "source":"stored_matches", "patch":selected,"available_patches":available,
                 "ban_sample": sum(isinstance(m.get("bans"), list) for m in matches),
                 "tiers": calculate_tiers(matches, role)}
     except (SQLAlchemyError, OSError):
@@ -609,20 +619,30 @@ async def match_timeline(match_id: str, platform: Platform=Platform.ru,
 @router.get("/champions/builds")
 async def champion_builds(champion: str=Query(min_length=1,max_length=40),
                           platform: Platform=Platform.ru,
-                          role: str=Query("ALL",pattern="^(ALL|TOP|JUNGLE|MIDDLE|BOTTOM|UTILITY)$")):
+                          role: str=Query("ALL",pattern="^(ALL|TOP|JUNGLE|MIDDLE|BOTTOM|UTILITY)$"),patch:str=Query("auto",pattern=PATCH_PATTERN)):
     from app.builds import summarize,unpack_archive
     champion=champion.strip()
     if not champion:raise HTTPException(422,"Укажите чемпиона")
     if demo.enabled():
         matches=demo.matches(demo.player("Raven","RU1")) if platform.value=="ru" else []
-        return {"champion":champion,"platform":platform.value,"role":role,"source":"demo",
+        selected,available=choose_patch((m.get("game_version") for m in matches),patch)
+        matches=[m for m in matches if normalize_patch(m.get("game_version"))==selected]
+        return {"champion":champion,"platform":platform.value,"role":role,"source":"demo","patch":selected,"available_patches":available,
                 **summarize(matches,champion,role)}
     params={"p":platform.value,"champion":champion,"role":role,
             "since":int((datetime.now(timezone.utc).timestamp()-30*86400)*1000)}
     try:
         async with SessionLocal.begin() as session:
             await ensure_history(session);await ensure_profile_cache(session);await ensure_collector_tables(session)
-            raw=await session.execute(text("""
+            versions=await session.execute(text("""WITH samples AS (
+              SELECT m AS match FROM player_match_history h CROSS JOIN LATERAL jsonb_array_elements(h.matches) m WHERE h.platform=:p
+              UNION ALL SELECT m AS match FROM player_profile_cache c CROSS JOIN LATERAL jsonb_array_elements(c.data->'matches') m WHERE c.platform=:p
+              UNION ALL SELECT c.data AS match FROM collector_matches c WHERE c.platform=:p
+              UNION ALL SELECT c.stats AS match FROM collector_match_archive c WHERE c.platform=:p
+            ) SELECT DISTINCT match->>'game_version' FROM samples WHERE match->>'queue_id'='420'
+             AND (match->>'started_at') ~ '^[0-9]+$' AND (match->>'started_at')::bigint>=:since"""),params)
+            selected,available=choose_patch((row[0] for row in versions),patch);params["patch"]=selected
+            raw=await session.execute(text(f"""
                 WITH all_matches AS (
                     SELECT m AS match FROM player_match_history h
                     CROSS JOIN LATERAL jsonb_array_elements(h.matches) m WHERE h.platform=:p
@@ -636,6 +656,7 @@ async def champion_builds(champion: str=Query(min_length=1,max_length=40),
                     WHERE match->>'id' IS NOT NULL AND match->>'queue_id'='420'
                     AND (match->>'started_at') ~ '^[0-9]+$'
                     AND (match->>'started_at')::bigint >= :since
+                    AND {sql_patch('match')} = :patch
                     AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE
                       WHEN jsonb_typeof(match->'participants')='array' THEN match->'participants' ELSE '[]'::jsonb END) v
                       WHERE lower(v->>'champion')=lower(:champion) AND (:role='ALL' OR v->>'role'=:role))
@@ -644,10 +665,11 @@ async def champion_builds(champion: str=Query(min_length=1,max_length=40),
                 SELECT match FROM chosen ORDER BY (match->>'started_at')::bigint DESC LIMIT 300
             """),params)
             matches=[row[0] for row in raw]
-            archived=await session.execute(text("""
+            archived=await session.execute(text(f"""
                 SELECT payload FROM collector_match_archive WHERE platform=:p
                 AND stats->>'queue_id'='420' AND (stats->>'started_at') ~ '^[0-9]+$'
                 AND (stats->>'started_at')::bigint >= :since
+                AND {sql_patch('stats')} = :patch
                 AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE
                    WHEN jsonb_typeof(stats->'participants')='array' THEN stats->'participants' ELSE '[]'::jsonb END) v
                    WHERE lower(v->>'champion')=lower(:champion) AND (:role='ALL' OR v->>'role'=:role))
@@ -655,7 +677,7 @@ async def champion_builds(champion: str=Query(min_length=1,max_length=40),
             """),params)
             archive_matches=[unpack_archive(bytes(row[0])) for row in archived]
         # Prefer full archived payloads; then fill from cache and history. De-duplicate by match ID.
-        return {"champion":champion,"platform":platform.value,"role":role,"source":"stored_matches",
+        return {"champion":champion,"platform":platform.value,"role":role,"source":"stored_matches","patch":selected,"available_patches":available,
                 **summarize([m for m in archive_matches if m]+matches,champion,role)}
     except (SQLAlchemyError,OSError):
         logger.exception("Не удалось получить наборы предметов")

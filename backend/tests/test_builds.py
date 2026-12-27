@@ -20,6 +20,15 @@ class BuildsTests(unittest.TestCase):
         self.assertEqual(s["sets"][0]["win_rate"],100)
         self.assertNotIn(3364,[i["item_id"] for i in s["items"]])
 
+    def test_independent_rune_spell_denominators(self):
+        perks={"styles":[{"description":"primaryStyle","style":8100,"selections":[{"perk":x} for x in (8112,8126,8138,8135)]},{"description":"subStyle","style":8200,"selections":[{"perk":x} for x in (8226,8210)]}],"statPerks":{"offense":5008,"flex":5008,"defense":5001}}
+        matches=[{"id":"one","queue_id":420,"duration_seconds":1800,"participants":[{"champion":"Ahri","role":"MIDDLE","win":True,"items":[],"perks":perks,"summoner_spells":[4,14]}]},
+                 {"id":"two","queue_id":420,"duration_seconds":1800,"participants":[{"champion":"Ahri","role":"MIDDLE","win":False,"items":[1001],"summoner_spells":[4,14]}]}]
+        v=summarize(matches,"Ahri","MIDDLE")
+        self.assertEqual(v['observations'],1);self.assertEqual(v['rune_observations'],1);self.assertEqual(v['spell_observations'],2)
+        self.assertEqual(v['runes'][0]['win_rate'],100);self.assertEqual(v['spells'][0]['win_rate'],50)
+        self.assertEqual(v['runes'][0]['share'],100)
+
 
 class DemoBuildAPI(unittest.IsolatedAsyncioTestCase):
     async def test_demo_builds_labelled_and_sample_measured(self):

@@ -44,7 +44,7 @@ def matches(p:dict) -> list:
                "win":win,"kills":7+index,"deaths":3+index%4,"assists":8+index,
                "cs":192+index*7,"damage":20800+index*780,"vision":18+index,
                "gold":13000+index*150,"items":[6655,3020,4645,3157,3165,0,3364],
-               "summoner_spells":[4,14],"perks":None}
+               "summoner_spells":[4,14],"perks":{"styles":[{"description":"primaryStyle","style":8100,"selections":[{"perk":v} for v in (8112,8139,8138,8135)]},{"description":"subStyle","style":8200,"selections":[{"perk":v} for v in (8226,8210)]}],"statPerks":{"offense":5008,"flex":5008,"defense":5001}}}
         participants=[owner]
         for j,(other,other_id) in enumerate(OTHER_CHAMPIONS):
             team=100 if j<4 else 200
