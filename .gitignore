@@ -21,3 +21,7 @@ backups/
 *.dump
 *.sql.gz
 *.sqlite*
+
+# Browser smoke output
+mvp-output/
+playwright-report/

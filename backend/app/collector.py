@@ -15,6 +15,7 @@ import httpx
 from sqlalchemy import text
 
 from app.database import SessionLocal
+from app import demo
 from app.lol import PLATFORMS, ensure_collector_tables, match_player_ids, normalize_match, pack_collector_match, save_players
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -158,12 +159,16 @@ async def collect_player(riot, routing, puuid):
 
 
 async def main():
+    if demo.enabled():
+        log.info("Demo mode; collector is paused. No Riot requests.")
+        await asyncio.Event().wait()
     if PLATFORM not in PLATFORMS:
         raise RuntimeError("Invalid COLLECTOR_PLATFORM")
     key = os.getenv("RIOT_API_KEY", "").strip()
     if not key:
         await set_state("missing_key")
-        log.error("RIOT_API_KEY is not configured")
+        log.error("RIOT_API_KEY is not configured; waiting for container restart")
+        await asyncio.Event().wait()
         return
     shard, routing = PLATFORMS[PLATFORM]
     await set_state("starting")

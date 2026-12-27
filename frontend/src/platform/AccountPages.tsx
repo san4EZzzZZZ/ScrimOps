@@ -1,0 +1,62 @@
+import { useState, type FormEvent } from 'react';
+import { useForm } from 'react-hook-form';
+import { z } from 'zod';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { api, useData, type AuthState, type Account, type Listing, type Notice, dateLabel } from './api';
+import { Hero, Field, Empty, FormActions, ServerSelect, PositionSelect, Message, useAction, formData, str } from './components';
+import s from './platform.module.css';
+
+const loginSchema=z.object({email:z.string().email('Введи корректную электронную почту.'),password:z.string().min(1,'Введи пароль.'),handle:z.string().optional(),confirm:z.string().optional()});
+const signupSchema=z.object({email:z.string().email('Введи корректную электронную почту.'),password:z.string().min(10,'Пароль должен содержать не менее 10 символов.').max(128),handle:z.string().regex(/^[A-Za-zА-Яа-яЁё0-9_-]{3,32}$/,'Имя: 3–32 буквы, цифры, _ или -.'),confirm:z.string()}).refine(v=>v.password===v.confirm,{path:['confirm'],message:'Пароли не совпадают.'});
+type AuthValues={email:string;password:string;handle?:string;confirm?:string};
+export function AuthPage({signup,auth}:{signup:boolean;auth:AuthState}) {
+  const [show,setShow]=useState(false);const a=useAction();
+  const {register,handleSubmit,formState:{errors}}=useForm<AuthValues>({resolver:zodResolver(signup?signupSchema:loginSchema) as never});
+  const submit=handleSubmit(async(v)=>{const ok=await a.run(()=>signup?auth.register(v.email,v.handle!,v.password):auth.login(v.email,v.password));if(ok)window.location.hash='#account'});
+  if(auth.user)return <div className={s.auth}><h1>Вы уже вошли</h1><a className={s.btn} href="#account">Мой аккаунт</a></div>;
+  return <section className={s.auth}>
+    <h1>{signup?'Регистрация в ScrimOps':'Вход в ScrimOps'}</h1><p>{signup?'Создай аккаунт, чтобы собрать команду и начать тренироваться.':'Войди, чтобы продолжить с того же места.'}</p>
+    <form onSubmit={submit} className={s.fields} noValidate>
+      <Message error={a.error}/>
+      {signup&&<Field label="Имя игрока"><input {...register('handle')} placeholder="Raven" autoComplete="username"/>{errors.handle&&<small role="alert">{errors.handle.message}</small>}</Field>}
+      <Field label="Электронная почта"><input {...register('email')} type="email" autoComplete="email" placeholder="name@example.com"/>{errors.email&&<small role="alert">{errors.email.message}</small>}</Field>
+      <Field label="Пароль"><input {...register('password')} type={show?'text':'password'} autoComplete={signup?'new-password':'current-password'} placeholder="Введи пароль"/>{errors.password&&<small role="alert">{errors.password.message}</small>}</Field>
+      {signup&&<Field label="Повторите пароль"><input {...register('confirm')} type={show?'text':'password'} autoComplete="new-password" placeholder="Повтори пароль"/>{errors.confirm&&<small role="alert">{errors.confirm.message}</small>}</Field>}
+      <label className={s.inlineCheck}><input type="checkbox" checked={show} onChange={e=>setShow(e.target.checked)}/> Показать пароль</label>
+      <button className={s.btn+' '+s.full} disabled={a.busy}>{a.busy?'Проверяем…':signup?'Создать аккаунт':'Войти'}</button>
+      <a className={s.link} href={signup?'#login':'#signup'}>{signup?'Уже есть аккаунт? Войти':'Создать аккаунт'}</a>
+    </form>
+  </section>;
+}
+export function NeedLogin({title}:{title:string}) {return <><Hero crumb="Аккаунт" title={title} description="Для этого раздела нужен аккаунт ScrimOps."/><Empty><a className={s.btn} href="#login">Войти</a><a className={s.link} href="#signup">Создать аккаунт</a></Empty></>}
+export function AccountPage({auth}:{auth:AuthState}) {
+  const a=useAction();const u=auth.user!;
+  return <><Hero crumb="Аккаунт" title={u.handle} description={u.email} action={<button className={s.secondary} disabled={a.busy} onClick={async()=>{if(await a.run(auth.logout))window.location.hash='#profile'}}>Выйти</button>}/>
+    <Message error={a.error}/>
+    <div className={s.teamsGrid}>
+      {[['Моя анкета','#my-listing','Опубликуй позицию, ранг и доступность.'],['Мои команды','#my-teams','Создай состав или проверь участников.'],['Приглашения','#invitations','Входящие и отправленные приглашения.'],['Уведомления','#notifications','Изменения расписания и состава.']].map(([title,href,description])=><section className={s.panel} key={href}><h2>{title}</h2><p className={s.note}>{description}</p><a className={s.link} href={href}>Открыть →</a></section>)}
+    </div><section className={s.section}><h2>Игровой профиль</h2><p className={s.note}>Можно указать Riot ID в анкете. Это не подтверждение владения аккаунтом Riot; для такой отметки понадобится RSO.</p><a className={s.link} href="#profile">Поиск Riot ID →</a></section>
+  </>;
+}
+export function ListingPage({user}:{user:Account}) {
+  const state=useData<Listing|null>('/listings/me',null);const a=useAction();
+  async function save(e:FormEvent<HTMLFormElement>){const f=formData(e);const ok=await a.run(()=>api('/listings/me',{method:'PUT',csrf:user.csrf,body:{platform:str(f,'platform'),position:str(f,'position'),riot_id:str(f,'riot_id'),rank:str(f,'rank'),availability:str(f,'availability'),description:str(f,'description'),published:f.get('published')==='on'}}),'Анкета сохранена');if(ok)state.refresh()}
+  return <><Hero crumb="Каталог / Моя анкета" title="Анкета игрока" description="Помоги капитанам найти тебя по позиции и серверу." action={<a className={s.secondary} href="#players">Каталог</a>}/><Message error={state.error||a.error} success={a.success}/>
+    {state.loading?<Empty>Загружаем анкету…</Empty>:<form key={state.data?.id||'new'} className={s.panel+' '+s.formPanel+' '+s.fields} onSubmit={save}>
+      <div className={s.formGrid}>
+        <Field label="Сервер"><select name="platform" defaultValue={state.data?.platform||'ru'}>{['ru','euw','eune','tr','na','br','lan','las','kr','jp','oce','sg','ph','tw','th','vn'].map(v=><option key={v} value={v}>{v.toUpperCase()}</option>)}</select></Field>
+        <Field label="Позиция"><select name="position" defaultValue={state.data?.position||'MIDDLE'}>{Object.entries({TOP:'Топ',JUNGLE:'Лес',MIDDLE:'Мид',BOTTOM:'Керри',UTILITY:'Поддержка'}).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></Field>
+        <Field label="Riot ID" note="Указывается вручную, без отметки владения"><input name="riot_id" placeholder="Raven#RU1" maxLength={64} defaultValue={state.data?.riot_id}/></Field>
+        <Field label="Ранг LoL" note="Указывается вручную"><input name="rank" maxLength={32} placeholder="Алмаз" defaultValue={state.data?.rank}/></Field>
+        <div className={s.wide}><Field label="Доступность"><input name="availability" maxLength={120} placeholder="Будни, 19:00–22:00 МСК" defaultValue={state.data?.availability}/></Field></div>
+        <div className={s.wide}><Field label="О себе"><textarea name="description" maxLength={500} defaultValue={state.data?.description} placeholder="Стиль игры и цели команды"/></Field></div>
+      </div>
+      <label className={s.inlineCheck}><input type="checkbox" name="published" defaultChecked={state.data?.published??true}/> Показывать мою анкету в каталоге</label><FormActions busy={a.busy} submit="Сохранить анкету"/>
+    </form>}
+  </>;
+}
+export function NotificationsPage({user}:{user:Account}) {
+  const data=useData<Notice[]>('/notifications',[],10000);const a=useAction();
+  return <><Hero crumb="Аккаунт" title="Уведомления" description="Приглашения, расписание и события команд."/><Message error={data.error||a.error}/>
+  {data.loading?<Empty>Загрузка…</Empty>:data.data.length===0?<Empty>Пока нет уведомлений.</Empty>:data.data.map(n=><article className={s.notice+(n.read?' '+s.noticeRead:'')} key={n.id}><div><p>{n.text}</p><small>{dateLabel(n.created_at)}</small></div><div className={s.actions}><a className={s.link} href={n.target}>Открыть →</a>{!n.read&&<button className={s.secondary} disabled={a.busy} onClick={async()=>{if(await a.run(()=>api('/notifications/'+n.id+'/read',{method:'POST',csrf:user.csrf})))data.refresh()}}>Прочитано</button>}</div></article>)}</>;
+}

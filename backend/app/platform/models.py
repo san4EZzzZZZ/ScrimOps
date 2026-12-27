@@ -1,0 +1,167 @@
+from __future__ import annotations
+
+import time
+from uuid import uuid4
+from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, UniqueConstraint, CheckConstraint
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+def uid() -> str:
+    return str(uuid4())
+
+
+def now() -> int:
+    return int(time.time())
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class User(Base):
+    __tablename__ = "scrim_users"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    email: Mapped[str] = mapped_column(String(254), unique=True, index=True)
+    handle: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    display_name: Mapped[str] = mapped_column(String(32))
+    password_hash: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[int] = mapped_column(default=now)
+
+
+class Session(Base):
+    __tablename__ = "scrim_sessions"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("scrim_users.id", ondelete="CASCADE"), index=True)
+    csrf: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[int]
+
+
+class Listing(Base):
+    __tablename__ = "scrim_player_listings"
+    user_id: Mapped[str] = mapped_column(ForeignKey("scrim_users.id", ondelete="CASCADE"), primary_key=True)
+    platform: Mapped[str] = mapped_column(String(8), index=True)
+    position: Mapped[str] = mapped_column(String(12), index=True)
+    rank: Mapped[str] = mapped_column(String(32), default="")
+    availability: Mapped[str] = mapped_column(String(120), default="")
+    description: Mapped[str] = mapped_column(Text, default="")
+    riot_id: Mapped[str] = mapped_column(String(64), default="")
+    published: Mapped[bool] = mapped_column(Boolean, default=True)
+    updated_at: Mapped[int] = mapped_column(default=now, onupdate=now)
+
+
+class Team(Base):
+    __tablename__ = "scrim_teams"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    slug: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(40))
+    platform: Mapped[str] = mapped_column(String(8), index=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    captain_id: Mapped[str] = mapped_column(ForeignKey("scrim_users.id"), index=True)
+    created_at: Mapped[int] = mapped_column(default=now)
+
+
+class Membership(Base):
+    __tablename__ = "scrim_memberships"
+    __table_args__ = (UniqueConstraint("team_id", "position", name="uq_scrim_team_position"),)
+    team_id: Mapped[str] = mapped_column(ForeignKey("scrim_teams.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("scrim_users.id"), primary_key=True)
+    position: Mapped[str] = mapped_column(String(12))
+    role: Mapped[str] = mapped_column(String(12), default="member")
+    joined_at: Mapped[int] = mapped_column(default=now)
+
+
+class Invitation(Base):
+    __tablename__ = "scrim_invitations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    team_id: Mapped[str] = mapped_column(ForeignKey("scrim_teams.id"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("scrim_users.id"), index=True)
+    position: Mapped[str] = mapped_column(String(12))
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    created_at: Mapped[int] = mapped_column(default=now)
+    expires_at: Mapped[int]
+
+
+class Scrim(Base):
+    __tablename__ = "scrim_series"
+    __table_args__ = (
+        CheckConstraint("team_a_id <> team_b_id", name="ck_scrim_distinct_teams"),
+        CheckConstraint("best_of IN (1,3,5)", name="ck_scrim_best_of"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    team_a_id: Mapped[str] = mapped_column(ForeignKey("scrim_teams.id"), index=True)
+    team_b_id: Mapped[str] = mapped_column(ForeignKey("scrim_teams.id"), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    best_of: Mapped[int]
+    starts_at: Mapped[int]
+    duration_minutes: Mapped[int]
+    proposed_by: Mapped[str] = mapped_column(ForeignKey("scrim_teams.id"))
+    version: Mapped[int] = mapped_column(default=1)
+    score_a: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    score_b: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cancellation_reason: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[int] = mapped_column(default=now)
+
+
+class Proposal(Base):
+    __tablename__ = "scrim_proposals"
+    scrim_id: Mapped[str] = mapped_column(ForeignKey("scrim_series.id"), primary_key=True)
+    version: Mapped[int] = mapped_column(primary_key=True)
+    team_id: Mapped[str] = mapped_column(ForeignKey("scrim_teams.id"))
+    starts_at: Mapped[int]
+    duration_minutes: Mapped[int]
+    created_at: Mapped[int] = mapped_column(default=now)
+
+
+class Report(Base):
+    __tablename__ = "scrim_score_reports"
+    scrim_id: Mapped[str] = mapped_column(ForeignKey("scrim_series.id"), primary_key=True)
+    team_id: Mapped[str] = mapped_column(ForeignKey("scrim_teams.id"), primary_key=True)
+    wins_a: Mapped[int]
+    wins_b: Mapped[int]
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[int] = mapped_column(default=now)
+
+
+class Notification(Base):
+    __tablename__ = "scrim_notifications"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("scrim_users.id"), index=True)
+    text: Mapped[str] = mapped_column(String(240))
+    target: Mapped[str] = mapped_column(String(60))
+    read: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[int] = mapped_column(default=now)
+
+
+class Tournament(Base):
+    __tablename__ = "scrim_tournaments"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    name: Mapped[str] = mapped_column(String(64))
+    platform: Mapped[str] = mapped_column(String(8))
+    description: Mapped[str] = mapped_column(Text, default="")
+    organizer_id: Mapped[str] = mapped_column(ForeignKey("scrim_users.id"), index=True)
+    starts_at: Mapped[int]
+    capacity: Mapped[int]
+    best_of: Mapped[int]
+    status: Mapped[str] = mapped_column(String(16), default="registration")
+    created_at: Mapped[int] = mapped_column(default=now)
+
+
+class Entry(Base):
+    __tablename__ = "scrim_tournament_entries"
+    tournament_id: Mapped[str] = mapped_column(ForeignKey("scrim_tournaments.id"), primary_key=True)
+    team_id: Mapped[str] = mapped_column(ForeignKey("scrim_teams.id"), primary_key=True)
+    created_at: Mapped[int] = mapped_column(default=now)
+
+
+class TournamentMatch(Base):
+    __tablename__ = "scrim_tournament_matches"
+    __table_args__ = (UniqueConstraint("tournament_id", "round_number", "slot", name="uq_scrim_bracket_slot"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tournament_id: Mapped[str] = mapped_column(ForeignKey("scrim_tournaments.id"), index=True)
+    round_number: Mapped[int]
+    slot: Mapped[int]
+    team_a_id: Mapped[str | None] = mapped_column(ForeignKey("scrim_teams.id"), nullable=True)
+    team_b_id: Mapped[str | None] = mapped_column(ForeignKey("scrim_teams.id"), nullable=True)
+    score_a: Mapped[int | None] = mapped_column(nullable=True)
+    score_b: Mapped[int | None] = mapped_column(nullable=True)
+    winner_id: Mapped[str | None] = mapped_column(ForeignKey("scrim_teams.id"), nullable=True)

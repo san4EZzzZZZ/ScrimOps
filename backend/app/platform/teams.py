@@ -1,0 +1,244 @@
+"""Player listings, five-position rosters, and invitations."""
+from __future__ import annotations
+from typing import Literal
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import select, func
+from sqlalchemy.exc import IntegrityError
+from .auth import DB, Reader, Writer, user_public
+from .models import User, Listing, Team, Membership, Invitation, Notification, now
+
+router = APIRouter(prefix="/api/v1", tags=["Игроки и команды"])
+Position = Literal["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"]
+Platform = Literal["ru","euw","eune","tr","na","br","lan","las","kr","jp","oce","sg","ph","tw","th","vn"]
+POSITIONS = ("TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY")
+
+
+class ListingInput(BaseModel):
+    platform: Platform
+    position: Position
+    rank: str = Field(default="", max_length=32)
+    availability: str = Field(default="", max_length=120)
+    description: str = Field(default="", max_length=500)
+    riot_id: str = Field(default="", max_length=64)
+    published: bool = True
+
+    @field_validator("riot_id")
+    @classmethod
+    def validate_riot(cls, v):
+        v = v.strip()
+        if v and (v.count("#") != 1 or not all(x.strip() for x in v.split("#"))):
+            raise ValueError("Введите Riot ID в формате Имя#тег")
+        return v
+
+
+class TeamInput(BaseModel):
+    name: str = Field(min_length=2, max_length=40)
+    platform: Platform
+    position: Position
+    description: str = Field(default="", max_length=500)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, v):
+        v = v.strip()
+        if len(v) < 2:
+            raise ValueError("Имя команды слишком короткое")
+        return v
+
+
+class InviteInput(BaseModel):
+    user_id: str = Field(min_length=36, max_length=36)
+    position: Position
+
+
+class AnswerInput(BaseModel):
+    accept: bool
+
+
+def alert(db: DB, user_id: str, text: str, target: str) -> None:
+    db.add(Notification(user_id=user_id, text=text[:240], target=target))
+
+
+def listing_json(item: Listing, owner: User) -> dict:
+    return {**user_public(owner), "platform": item.platform, "position": item.position,
+            "rank": item.rank, "rank_verified": False, "riot_id": item.riot_id,
+            "riot_verified": False, "availability": item.availability,
+            "description": item.description, "published": item.published}
+
+
+async def team_json(db: DB, team: Team) -> dict:
+    rows = (await db.execute(select(Membership, User).join(User, User.id == Membership.user_id)
+                            .where(Membership.team_id == team.id))).all()
+    roster = [{"user": user_public(u), "position": m.position, "role": m.role} for m, u in rows]
+    roster.sort(key=lambda r: POSITIONS.index(r["position"]))
+    taken = {r["position"] for r in roster}
+    return {"id": team.id, "name": team.name, "platform": team.platform,
+            "description": team.description, "captain_id": team.captain_id,
+            "roster": roster, "open_positions": [p for p in POSITIONS if p not in taken]}
+
+
+async def get_team(db: DB, id: str, lock: bool = False) -> Team:
+    stmt = select(Team).where(Team.id == id)
+    if lock:
+        stmt = stmt.with_for_update()
+    team = await db.scalar(stmt)
+    if team is None:
+        raise HTTPException(404, "Команда не найдена")
+    return team
+
+
+async def captain(db: DB, team_id: str, user: User, lock: bool = False) -> Team:
+    team = await get_team(db, team_id, lock)
+    if team.captain_id != user.id:
+        raise HTTPException(403, "Действие доступно капитану команды")
+    return team
+
+
+@router.get("/listings/me")
+async def my_listing(db: DB, user: Reader):
+    item = await db.get(Listing, user.id)
+    return listing_json(item, user) if item else None
+
+
+@router.put("/listings/me")
+async def update_listing(body: ListingInput, db: DB, user: Writer):
+    item = await db.get(Listing, user.id)
+    if item is None:
+        item = Listing(user_id=user.id, **body.model_dump())
+        db.add(item)
+    else:
+        for k, v in body.model_dump().items():
+            setattr(item, k, v)
+    await db.commit()
+    return listing_json(item, user)
+
+
+@router.get("/listings")
+async def listings(db: DB, platform: Platform | None = None, position: Position | None = None,
+                   limit: int = Query(50, ge=1, le=100)):
+    stmt = select(Listing, User).join(User, User.id == Listing.user_id).where(Listing.published.is_(True))
+    if platform:
+        stmt = stmt.where(Listing.platform == platform)
+    if position:
+        stmt = stmt.where(Listing.position == position)
+    rows = (await db.execute(stmt.order_by(Listing.updated_at.desc()).limit(limit))).all()
+    return [listing_json(item, owner) for item, owner in rows]
+
+
+@router.get("/teams")
+async def teams(db: DB, platform: Platform | None = None, position: Position | None = None,
+                limit: int = Query(50, ge=1, le=100)):
+    stmt = select(Team)
+    if platform:
+        stmt = stmt.where(Team.platform == platform)
+    rows = (await db.scalars(stmt.order_by(Team.created_at.desc()).limit(limit))).all()
+    result = [await team_json(db, item) for item in rows]
+    return [item for item in result if position is None or position in item["open_positions"]]
+
+
+@router.get("/teams/me")
+async def my_teams(db: DB, user: Reader):
+    rows = (await db.scalars(select(Team).join(Membership, Membership.team_id == Team.id)
+                            .where(Membership.user_id == user.id))).all()
+    return [await team_json(db, t) for t in rows]
+
+
+@router.post("/teams", status_code=201)
+async def create_team(body: TeamInput, db: DB, user: Writer):
+    team = Team(name=body.name, slug=body.name.casefold(), platform=body.platform,
+                description=body.description, captain_id=user.id)
+    db.add(team)
+    try:
+        await db.flush()
+        db.add(Membership(team_id=team.id, user_id=user.id, position=body.position, role="captain"))
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "Команда с таким названием уже существует") from None
+    return await team_json(db, team)
+
+
+@router.get("/teams/{team_id}")
+async def team_detail(team_id: str, db: DB):
+    return await team_json(db, await get_team(db, team_id))
+
+
+async def invite_json(db: DB, item: Invitation) -> dict:
+    team = await db.get(Team, item.team_id)
+    target = await db.get(User, item.user_id)
+    status = "expired" if item.status == "pending" and item.expires_at <= now() else item.status
+    return {"id": item.id, "team_id": item.team_id, "team_name": team.name, "user": user_public(target),
+            "position": item.position, "status": status, "expires_at": item.expires_at}
+
+
+@router.post("/teams/{team_id}/invitations", status_code=201)
+async def invite(team_id: str, body: InviteInput, db: DB, user: Writer):
+    team = await captain(db, team_id, user, lock=True)
+    if await db.get(User, body.user_id) is None:
+        raise HTTPException(404, "Игрок не найден")
+    if await db.get(Membership, (team.id, body.user_id)):
+        raise HTTPException(409, "Игрок уже в составе")
+    if await db.scalar(select(Membership).where(Membership.team_id == team.id, Membership.position == body.position)):
+        raise HTTPException(409, "Позиция занята")
+    previous = await db.scalar(select(Invitation).where(Invitation.team_id == team.id,
+                 Invitation.user_id == body.user_id, Invitation.position == body.position,
+                 Invitation.status == "pending", Invitation.expires_at > now()))
+    if previous:
+        return await invite_json(db, previous)
+    item = Invitation(team_id=team.id, user_id=body.user_id, position=body.position, expires_at=now() + 7*86400)
+    db.add(item)
+    alert(db, body.user_id, f"{team.name} приглашает в состав", "#invitations")
+    await db.commit()
+    return await invite_json(db, item)
+
+
+@router.get("/invitations")
+async def invitations(db: DB, user: Reader):
+    stmt = select(Invitation).join(Team, Team.id == Invitation.team_id).where(
+        (Invitation.user_id == user.id) | (Team.captain_id == user.id))
+    rows = (await db.scalars(stmt.order_by(Invitation.created_at.desc()).limit(100))).all()
+    return [await invite_json(db, item) for item in rows]
+
+
+@router.post("/invitations/{invite_id}/answer")
+async def answer(invite_id: str, body: AnswerInput, db: DB, user: Writer):
+    item = await db.scalar(select(Invitation).where(Invitation.id == invite_id).with_for_update())
+    if item is None or item.user_id != user.id:
+        raise HTTPException(404, "Приглашение не найдено")
+    desired = "accepted" if body.accept else "declined"
+    if item.status == desired:
+        return await invite_json(db, item)
+    if item.status != "pending" or item.expires_at <= now():
+        raise HTTPException(409, "Приглашение больше не действует")
+    team = await get_team(db, item.team_id, lock=True)
+    if body.accept:
+        if await db.get(Membership, (team.id, user.id)) or await db.scalar(select(Membership).where(
+            Membership.team_id == team.id, Membership.position == item.position)):
+            raise HTTPException(409, "Позиция уже занята или игрок состоит в команде")
+        db.add(Membership(team_id=team.id, user_id=user.id, position=item.position, role="member"))
+    item.status = desired
+    alert(db, team.captain_id, f"{user.display_name}: {'принял' if body.accept else 'отклонил'} приглашение", "#invitations")
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "Позиция уже занята") from None
+    return await invite_json(db, item)
+
+
+@router.get("/notifications")
+async def notifications(db: DB, user: Reader):
+    rows = (await db.scalars(select(Notification).where(Notification.user_id == user.id)
+                             .order_by(Notification.created_at.desc()).limit(100))).all()
+    return [{"id": n.id, "text": n.text, "target": n.target, "read": n.read, "created_at": n.created_at} for n in rows]
+
+
+@router.post("/notifications/{notification_id}/read")
+async def read_notice(notification_id: str, db: DB, user: Writer):
+    n = await db.get(Notification, notification_id)
+    if n is None or n.user_id != user.id:
+        raise HTTPException(404, "Уведомление не найдено")
+    n.read = True
+    await db.commit()
+    return {"ok": True}

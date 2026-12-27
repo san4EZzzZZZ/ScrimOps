@@ -1,5 +1,7 @@
 import os
 
+from sqlalchemy import URL
+
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -10,8 +12,9 @@ user = os.environ["POSTGRES_USER"]
 password = os.environ["POSTGRES_PASSWORD"]
 database = os.environ["POSTGRES_DB"]
 
-DATABASE_URL = (
-    f"postgresql+asyncpg://{user}:{password}@db:5432/{database}"
+DATABASE_URL = os.getenv("DATABASE_URL") or URL.create(
+    "postgresql+asyncpg", username=user, password=password,
+    host=os.getenv("POSTGRES_HOST", "db"), port=int(os.getenv("POSTGRES_PORT", "5432")), database=database
 )
 
 engine = create_async_engine(

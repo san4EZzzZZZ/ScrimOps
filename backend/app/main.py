@@ -8,6 +8,11 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import SessionLocal
 from app.lol import router as lol_router
+from app import demo
+from app.platform.auth import router as auth_router
+from app.platform.teams import router as teams_router
+from app.platform.scrims import router as scrims_router
+from app.platform.tournaments import router as tournaments_router
 
 app = FastAPI(
     title="ScrimOps API",
@@ -17,6 +22,10 @@ app = FastAPI(
 )
 
 app.include_router(lol_router)
+app.include_router(auth_router)
+app.include_router(teams_router)
+app.include_router(scrims_router)
+app.include_router(tournaments_router)
 
 @app.get("/health", summary="Проверка состояния сервиса")
 async def health_check():
@@ -39,6 +48,11 @@ async def get_player(
     tag_line: str,
     region: str = Query(default="europe", pattern="^(europe|americas|asia)$"),
 ):
+    if demo.enabled():
+        if region != "europe":
+            raise HTTPException(404, "Демо доступно для региона Europe")
+        p = demo.player(game_name, tag_line)
+        return {k:p[k] for k in ("puuid","game_name","tag_line")} | {"source":"demo"}
     api_key = os.getenv("RIOT_API_KEY", "").strip()
     if not api_key:
         raise HTTPException(status_code=503, detail="RIOT_API_KEY не задан в .env")

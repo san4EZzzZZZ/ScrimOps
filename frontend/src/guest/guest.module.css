@@ -122,7 +122,9 @@
   opacity: 1;
 }
 
-.account button:last-child {
+.account .registerAction {
+  display: grid;
+  place-items: center;
   min-width: 144px;
   height: 44px;
   padding-inline: 15px;
@@ -132,7 +134,7 @@
   letter-spacing: -.4px;
 }
 
-.navigation a:hover { color: var(--guest-accent); }
+.navigation a:hover, .navigation a[aria-current="page"] { color: var(--guest-accent); }
 
 .page .main {
   flex: 1;
@@ -510,7 +512,7 @@
 .mobileLinks > button:disabled { color: var(--guest-muted); }
 .mobileLinks > button:disabled::after { content: 'В разработке'; font-weight: 400; font-size: 12px; }
 .mobileAccount { display: flex; gap: 12px; margin-top: 24px; }
-.mobileAccount > button { flex: 1; min-height: 48px; border: 1px solid var(--guest-line); border-radius: 9px; }
+.mobileAccount > a, .mobileAccount > button { display: grid; place-items: center; flex: 1; min-height: 48px; border: 1px solid var(--guest-line); border-radius: 9px; }
 
 @media (min-width: 1440px) {
   .navigation {
@@ -574,13 +576,13 @@
   }
   .navigation { display: none; }
   .account { padding: 0; gap: 0; margin-left: auto; }
-  .account button:first-child {
+  .account .loginAction { display: grid; place-items: center;
     width: 48px;
     min-height: 44px;
     font-size: 14px;
     font-weight: 700;
   }
-  .account button:last-child { display: none; }
+  .account .registerAction { display: none; }
   .mobileMenu {
     display: grid;
     place-items: center;
@@ -651,9 +653,23 @@
   .game select { font-size: 12px; padding-inline: 27px 17px; }
   .game img { width: 16px; height: 16px; left: 7px; }
   .game::after { right: 7px; width: 5px; height: 5px; }
-  .account button:first-child { width: 42px; font-size: 13px; }
+  .account .loginAction { display: grid; place-items: center; width: 42px; font-size: 13px; }
   .mobileMenu { flex-basis: 36px; width: 36px; margin-right: -5px; }
   .region { width: 65px; padding-left: 11px; }
   .planned { font-size: 9px; }
   .capability h3 { font-size: 14px; }
+}
+
+.noticeLink { display: grid; place-items: center; width: 36px; height: 44px; }
+.accountProfile { display: flex; align-items: center; gap: 8px; }
+.accountProfile span { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: #233847; color: var(--guest-accent); font-size: 12px; font-weight: 700; }
+.accountProfile b { max-width: 108px; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 600px) {
+  .accountProfile b { display: none; }
+  .accountProfile span { width: 28px; height: 28px; }
+  .noticeLink { width: 26px; }
+  .account:has(.accountProfile) { gap: 6px; }
+}
+@media (max-width: 360px) {
+  .account:has(.accountProfile) .noticeLink { display: none; }
 }

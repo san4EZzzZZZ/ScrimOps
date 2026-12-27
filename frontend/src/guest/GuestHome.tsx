@@ -12,13 +12,14 @@ type Props = {
   loading: boolean;
   error: string;
   onSearch: SearchPlayer;
+  accountName?: string;
 };
 
 function Unavailable({ children }: { children: string }) {
   return <button className={styles.unavailable} type="button" disabled>{children}</button>;
 }
 
-function MobileMenu() {
+function MobileMenu({ accountName }: { accountName?: string }) {
   return (
     <Dialog.Root>
       <Dialog.Trigger className={styles.mobileMenu} aria-label="Открыть меню">
@@ -37,12 +38,19 @@ function MobileMenu() {
           </div>
           <Dialog.Description>Выбери раздел платформы.</Dialog.Description>
           <nav className={styles.mobileLinks} aria-label="Мобильная навигация">
-            <Dialog.Close asChild><a href="#profile">Игроки <span>Поиск Riot ID</span></a></Dialog.Close>
-            <Unavailable>Команды</Unavailable>
-            <Unavailable>Скримы</Unavailable>
-            <Unavailable>Турниры</Unavailable>
+            <Dialog.Close asChild><a href="#profile">Поиск игрока <span>Riot ID</span></a></Dialog.Close>
+            <Dialog.Close asChild><a href="#players">Игроки <span>Анкеты</span></a></Dialog.Close>
+            <Dialog.Close asChild><a href="#teams">Команды <span>Составы</span></a></Dialog.Close>
+            <Dialog.Close asChild><a href="#scrims">Скримы <span>Тренировки</span></a></Dialog.Close>
+            <Dialog.Close asChild><a href="#tournaments">Турниры <span>Сетки</span></a></Dialog.Close>
             <Dialog.Close asChild><a href="#tiers">Рейтинги <span>Тир-лист чемпионов</span></a></Dialog.Close>
-            <div className={styles.mobileAccount}><Unavailable>Войти</Unavailable><Unavailable>Регистрация</Unavailable></div>
+            {accountName ? <>
+              <Dialog.Close asChild><a href="#notifications">Уведомления</a></Dialog.Close>
+              <Dialog.Close asChild><a href="#account">Мой аккаунт <span>{accountName}</span></a></Dialog.Close>
+            </> : <div className={styles.mobileAccount}>
+              <Dialog.Close asChild><a href="#login">Войти</a></Dialog.Close>
+              <Dialog.Close asChild><a href="#signup">Регистрация</a></Dialog.Close>
+            </div>}
           </nav>
         </Dialog.Content>
       </Dialog.Portal>
@@ -50,7 +58,7 @@ function MobileMenu() {
   );
 }
 
-function AppHeader() {
+export function AppHeader({ accountName, active }: { accountName?: string; active?: string }) {
   return (
     <header className={styles.header}>
       <a className={styles.homeLink} href="/" aria-label="ScrimOps — главная">
@@ -63,17 +71,21 @@ function AppHeader() {
         </select>
       </label>
       <nav className={styles.navigation} aria-label="Основная навигация">
-        <a href="#profile">Игроки</a>
-        <Unavailable>Команды</Unavailable>
-        <Unavailable>Скримы</Unavailable>
-        <Unavailable>Турниры</Unavailable>
-        <a href="#tiers">Рейтинги</a>
+        <a href="#players" aria-current={active === 'players' ? 'page' : undefined}>Игроки</a>
+        <a href="#teams" aria-current={active === 'teams' ? 'page' : undefined}>Команды</a>
+        <a href="#scrims" aria-current={active === 'scrims' ? 'page' : undefined}>Скримы</a>
+        <a href="#tournaments" aria-current={active === 'tournaments' ? 'page' : undefined}>Турниры</a>
+        <a href="#tiers" aria-current={active === 'tiers' ? 'page' : undefined}>Рейтинги</a>
       </nav>
       <div className={styles.account}>
-        <Unavailable>Войти</Unavailable>
-        <Unavailable>Регистрация</Unavailable>
+        {accountName ? <>
+          <a href="#notifications" className={styles.noticeLink} aria-label="Уведомления">
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="M5 17h14l-2-3V9a5 5 0 0 0-10 0v5l-2 3M10 21h4"/></svg>
+          </a>
+          <a href="#account" className={styles.accountProfile} title={accountName}><span>{accountName.slice(0,2).toUpperCase()}</span><b>{accountName}</b></a>
+        </> : <><a href="#login" className={styles.loginAction}>Войти</a><a href="#signup" className={styles.registerAction}>Регистрация</a></>}
       </div>
-      <MobileMenu />
+      <MobileMenu accountName={accountName} />
     </header>
   );
 }
@@ -89,19 +101,19 @@ const capabilities = [
     id: 'team',
     title: 'Поиск команды',
     description: 'Находи игроков по ролям и собирай свой состав.',
-    available: false,
+    available: true,
   },
   {
     id: 'scrims',
     title: 'Скримы',
     description: 'Договаривайся о тренировках с другими командами.',
-    available: false,
+    available: true,
   },
   {
     id: 'tournaments',
     title: 'Турниры',
     description: 'Участвуй в соревнованиях и следи за результатами.',
-    available: false,
+    available: true,
   },
 ] as const;
 
@@ -137,23 +149,35 @@ function Capabilities() {
   );
 }
 
-export function GuestHome({ children, hasProfile, loading, error, onSearch }: Props) {
+export function GuestHome({ children, hasProfile, loading, error, onSearch, accountName }: Props) {
   return (
     <div className={styles.page}>
-      <AppHeader />
+      <AppHeader accountName={accountName} />
       <main className={styles.main}>
         <h1 className={styles.brand}><img src={wordmark} width="408" height="144" alt="ScrimOps" /></h1>
         <PlayerSearch onSearch={onSearch} loading={loading} error={error} />
         {!hasProfile && !loading && <Capabilities />}
         {children}
       </main>
-      <footer className={styles.footer}>
-        <span>© 2026 ScrimOps</span>
-        <div className={styles.footerLinks}>
-          <Unavailable>О сервисе</Unavailable>
-          <Unavailable>Поддержка</Unavailable>
-        </div>
-      </footer>
+      <SiteFooter />
     </div>
   );
+}
+
+export function SiteFooter() {
+  return <footer className={styles.footer}>
+    <span>© 2026 ScrimOps</span>
+    <div className={styles.footerLinks}>
+      <Unavailable>О сервисе</Unavailable>
+      <Unavailable>Поддержка</Unavailable>
+    </div>
+  </footer>;
+}
+
+export function SiteFrame({children, accountName, active}:{children:ReactNode; accountName?:string;active?:string}) {
+  return <div className={styles.page}>
+    <AppHeader accountName={accountName} active={active}/>
+    {children}
+    <SiteFooter/>
+  </div>;
 }

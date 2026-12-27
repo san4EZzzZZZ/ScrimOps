@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import SessionLocal
+from app import demo
 
 router = APIRouter(prefix="/api/v1/lol", tags=["League of Legends"])
 logger = logging.getLogger(__name__)
@@ -247,6 +248,11 @@ def calculate_tiers(matches, role="ALL"):
 @router.get("/champions/tiers")
 async def champion_tiers(platform: Platform = Platform.ru,
                          role: str = Query("ALL", pattern="^(ALL|TOP|JUNGLE|MIDDLE|BOTTOM|UTILITY)$")):
+    if demo.enabled():
+        matches = demo.matches(demo.player("Raven","RU1")) if platform.value == "ru" else []
+        matches = [m for m in matches if m["queue_id"]==420]
+        return {"platform":platform.value,"role":role,"matches_analyzed":len(matches),"days":30,"min_games":30,
+                "queue":"RANKED_SOLO_5x5","ban_sample":len(matches),"tiers":calculate_tiers(matches,role),"source":"demo"}
     try:
         async with SessionLocal.begin() as session:
             await ensure_history(session)
@@ -331,6 +337,8 @@ def pack_collector_match(match):
 
 @router.get("/collector/status")
 async def collector_status(platform: Platform = Platform.ru):
+    if demo.enabled():
+        return {"state":"demo","matches":5 if platform.value=="ru" else 0,"players":3 if platform.value=="ru" else 0,"processed":0,"source":"demo"}
     try:
         async with SessionLocal.begin() as session:
             await ensure_collector_tables(session)
@@ -350,6 +358,8 @@ async def collector_status(platform: Platform = Platform.ru):
 @router.get("/players/suggestions")
 async def player_suggestions(q: str = Query(min_length=2, max_length=64), platform: Platform = Platform.ru):
     query = q.strip()
+    if demo.enabled():
+        return demo.suggestions(query,platform.value) if len(query)>=2 else []
     if len(query) < 2:
         return []
     pattern = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
@@ -413,6 +423,8 @@ async def restart_history(name, tag, platform):
 @router.post("/players/{game_name}/{tag_line}/history")
 async def load_history(game_name: str, tag_line: str, platform: Platform = Platform.ru):
     """Load and persist a small batch, using a fixed cutoff to keep offsets stable."""
+    if demo.enabled():
+        return {"matches":demo.matches(demo.player(game_name,tag_line,platform.value)),"complete":True,"source":"demo"}
     key = os.getenv("RIOT_API_KEY", "").strip()
     if not key:
         raise HTTPException(503, "RIOT_API_KEY не задан в .env")
@@ -491,6 +503,8 @@ async def load_history(game_name: str, tag_line: str, platform: Platform = Platf
 
 @router.get("/players/{game_name}/{tag_line}")
 async def player_profile(game_name: str, tag_line: str, platform: Platform = Platform.ru, count: int = Query(5, ge=1, le=10), refresh: bool = False):
+    if demo.enabled():
+        return demo.profile(game_name,tag_line,platform.value,count)
     if not refresh:
         cached = await read_cached_profile(game_name, tag_line, platform.value, count)
         if cached:
