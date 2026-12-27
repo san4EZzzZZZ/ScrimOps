@@ -51,6 +51,39 @@ class PolicyTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ,{"SCRIMOPS_ACCESS":"public","GAME_PROVIDER":"demo","PUBLIC_DEMO_ISOLATED":"0"},clear=False):
             self.assertTrue(deployment_errors())
 
+    async def test_personal_loopback_only_and_cross_site_block(self):
+        env={"SCRIMOPS_ACCESS":"private","GAME_PROVIDER":"riot","RIOT_KEY_KIND":"personal","PUBLIC_BASE_URL":"http://localhost:5173","RIOT_API_KEY":"fake","RIOT_PROCESSING_DISABLED":"0"}
+        with patch.dict(os.environ,env):
+            self.assertEqual(deployment_errors(),[])
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://api:8000") as client:
+                self.assertEqual((await client.get("/health")).status_code,200)
+                self.assertEqual((await client.get("/health",headers={"Origin":"http://localhost:5173"})).status_code,200)
+                for headers in ({"Host":"public.example"},{"Origin":"https://public.example"},{"X-Forwarded-Host":"public.example"},{"X-Forwarded-For":"203.0.113.1"},{"Sec-Fetch-Site":"cross-site"}):
+                    self.assertEqual((await client.get("/health",headers=headers)).status_code,403)
+            with patch.dict(os.environ,{"PUBLIC_BASE_URL":"https://public.example"}):
+                self.assertTrue(deployment_errors())
+            with patch.dict(os.environ,{"SCRIMOPS_ACCESS":"public"}):
+                self.assertTrue(deployment_errors())
+
+    def test_explicit_hidden_identity_beats_legacy_names(self):
+        from app.riot_policy import stored_identity_visible
+        self.assertFalse(stored_identity_visible({"identity_visible":False,"game_name":"Old","tag_line":"TAG"}))
+        self.assertFalse(stored_identity_visible({"puuid":"hidden"}))
+        self.assertTrue(stored_identity_visible({"identity_visible":True}))
+        self.assertTrue(stored_identity_visible({"game_name":"Visible","tag_line":"TAG"}))
+
+    def test_personal_live_tournaments_require_authorized_operator(self):
+        from app.platform.tournaments import guard_live_event
+        from fastapi import HTTPException
+        from types import SimpleNamespace
+        with patch.dict(os.environ,{"GAME_PROVIDER":"riot","SCRIMOPS_ACCESS":"private","RIOT_KEY_KIND":"personal","RIOT_TOURNAMENTS_AUTHORIZED":"0"}):
+            with self.assertRaises(HTTPException):guard_live_event(SimpleNamespace(is_admin=True))
+            with patch.dict(os.environ,{"RIOT_TOURNAMENTS_AUTHORIZED":"1"}):
+                with self.assertRaises(HTTPException):guard_live_event(SimpleNamespace(is_admin=False))
+                guard_live_event(SimpleNamespace(is_admin=True))
+        with patch.dict(os.environ,{"GAME_PROVIDER":"demo","RIOT_KEY_KIND":"personal"}):
+            guard_live_event(SimpleNamespace(is_admin=False))
+
     @patch("app.lol.restart_history",new_callable=AsyncMock)
     @patch("app.lol.require_visible",new_callable=AsyncMock)
     @patch("app.lol.is_suppressed",new_callable=AsyncMock,return_value=False)

@@ -2,6 +2,8 @@
 
 Не отправлено. Это заготовка для заполнения после входа владельца в свой аккаунт. Не вставляйте секретный ключ в описание заявки, репозиторий или фронтенд.
 
+**Текущая рекомендация:** [сначала Personal Key для закрытого дипломного проекта](RIOT_PERSONAL.md). Ниже сохранён отдельный черновик будущей Production-заявки.
+
 ## Product name
 
 ScrimOps
@@ -10,7 +12,7 @@ ScrimOps
 
 ScrimOps is an academic information-system project for League of Legends, focused on post-match learning and team organization. Players can search a public player profile by Riot ID and region, inspect match history, review supported public match timelines, and create personal training notes. Registered ScrimOps users can publish recruitment listings, organize team rosters, schedule scrims and participate in learning-oriented tournament brackets with organizer-defined schedules, no entry fees, no gambling, and at least twenty participants for non-demo events.
 
-The analytics module aggregates a bounded, separately scoped samples of Ranked Solo/Duo, ARAM and ARAM: Mayhem matches. It presents observed champion statistics (roles, ranks and final-item build analytics only in Ranked Solo/Duo) with sample sizes and clear uncertainty labels. Historical and demonstration data are distinguished from current live data. The prototype groups observations by patch and can selectively process timelines for start items and build sequences, with transparent coverage. It is not a real-time competitive-assistance tool, does not expose hidden players, and does not create an alternate player skill rating/MMR/ELO. It is independent of Riot Games and does not claim endorsement or ownership verification.
+The analytics module aggregates bounded, separately scoped samples of Ranked Solo/Duo, ARAM and ARAM: Mayhem matches. It presents observed champion statistics (roles, ranks and final-item build analytics only in Ranked Solo/Duo) with sample sizes and clear uncertainty labels. Historical and demonstration data are distinguished from current live data. The prototype groups observations by patch and can selectively process timelines for start items and build sequences, with transparent coverage. It is not a real-time competitive-assistance tool, does not expose hidden players, and does not create an alternate player skill rating/MMR/ELO. It is independent of Riot Games and does not claim endorsement or ownership verification.
 
 The live profile flow resolves the current Riot ID before reusing cached data. Historical participant Riot IDs, hidden identities, custom queues, Arena and unsupported queues are not returned. Verified erasure requests have an operator-only dry-run and removal workflow. Real public tournament creation is restricted to the operator after applicable regional authorization.
 
@@ -26,7 +28,7 @@ A small private prototype has been developed using FastAPI, PostgreSQL and React
 
 ## Evidence to attach
 
-- Source: https://github.com/san4EZzzZZZ/ScrimOps/tree/dot/data-collector (compliance and data pipeline candidate).
+- Source: https://github.com/san4EZzzZZZ/ScrimOps/tree/dot/riot-personal (compliance and data pipeline candidate).
 - Desktop and mobile screenshots; ideally a short recording walking through real UI flows in the demonstration environment.
 - Public prototype URL: **not yet deployed**. Supply the actual accessible URL after a separate deployment decision; never invent one. If a reviewed prototype behind access controls is accepted, provide their requested review method, not account passwords.
 - Public data-handling/terms screens and Riot disclaimer are implemented. Actual owner details, contact, hosting, retention, privacy review and final review URL are still required; do not invent affiliations. See RIOT_COMPLIANCE.md.

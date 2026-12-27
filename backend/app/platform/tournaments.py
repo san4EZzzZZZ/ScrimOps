@@ -92,9 +92,9 @@ async def find(db: DB,id: str,lock: bool=False):
 
 
 def guard_live_event(user):
-    if not demo.enabled() and os.getenv("SCRIMOPS_ACCESS","private")=="public":
+    if not demo.enabled() and (os.getenv("SCRIMOPS_ACCESS","private")=="public" or os.getenv("RIOT_KEY_KIND")=="personal"):
         if os.getenv("RIOT_TOURNAMENTS_AUTHORIZED")!="1" or not user.is_admin:
-            raise HTTPException(403,"Публичные турниры создаёт только оператор после проверки региональных правил и лицензии Riot")
+            raise HTTPException(403,"Реальные турниры создаёт только оператор после проверки региональных правил и разрешений Riot; для диплома доступна демонстрация.")
 
 
 async def organizer(db: DB,id: str,user: User):

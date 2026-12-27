@@ -4,7 +4,7 @@ from urllib.parse import quote
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from app.riot_policy import deployment_errors, legal_details
+from app.riot_policy import deployment_errors, legal_details,personal_local_only,local_personal_request
 from app.riot_erasure import require_visible, fingerprints, document_fingerprints
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -35,6 +35,8 @@ app = FastAPI(
 async def deployment_guard(request: Request, call_next):
     if deployment_errors():
         return JSONResponse({"detail": "Публичный запуск заблокирован: проверьте параметры допуска Riot и безопасности."}, status_code=503)
+    if personal_local_only() and not local_personal_request(request.headers):
+        return JSONResponse({"detail":"Personal Riot API доступен только в локальном режиме."},status_code=403)
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"

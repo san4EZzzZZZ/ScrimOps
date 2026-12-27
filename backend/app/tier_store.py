@@ -8,6 +8,7 @@ from app.analytics_patch import normalize_patch
 from app.tier_engine import (ROLES,RANKS,RANK_FILTERS,rank_members,ordered_patches,score_rows,
                              MIN_GAMES,RANK_WINDOW_MS,VERSION,QUEUES,UNRANKED_ROLE)
 from app.builds import unpack_archive
+from app.riot_policy import stored_identity_visible
 
 DDL=(
 """CREATE TABLE IF NOT EXISTS collector_rank_snapshots (
@@ -119,7 +120,10 @@ async def project_match(db,platform,match_id,match):
         if not isinstance(puuid,str) or not puuid:puuid=None
         if puuid and puuid in seen:continue
         if puuid:seen.add(puuid)
-        values.append({"p":platform,"id":match_id,"slot":slot,"puuid":puuid,"cid":cid,"champ":champion,"role":role,"win":win})
+        # Hidden/unknown identities may contribute anonymous champion outcomes only.
+        # Never correlate an ARAM participant or a hidden ranked participant with ranks.
+        linked_puuid=puuid if queue==420 and stored_identity_visible(p) else None
+        values.append({"p":platform,"id":match_id,"slot":slot,"puuid":linked_puuid,"cid":cid,"champ":champion,"role":role,"win":win})
     if values:
         await db.execute(text("""INSERT INTO tier_observation(platform,match_id,slot,puuid,champion_id,champion,role,win)
           VALUES (:p,:id,:slot,:puuid,:cid,:champ,:role,:win) ON CONFLICT DO NOTHING"""),values)

@@ -201,7 +201,7 @@ python scripts/smoke_browser.py
 Ветка `dot/riot-compliance` содержит дополнительный аудит и защиту перед подачей заявки. По умолчанию приложение закрытое и работает в режиме demo при настройках из `.env.example`.
 
 - `GAME_PROVIDER=demo`: вымышленные матчи и результаты, без вызова Riot.
-- `GAME_PROVIDER=riot`, `SCRIMOPS_ACCESS=private`: личное тестирование в локальной сети/за VPN; действующий ключ хранится только на сервере.
+- `GAME_PROVIDER=riot`, `SCRIMOPS_ACCESS=private`, `RIOT_KEY_KIND=personal`: закрытое тестирование через localhost; приватный ключ только в серверном окружении. [Как оформить Personal и начать сбор](docs/RIOT_PERSONAL.md).
 - `SCRIMOPS_ACCESS=public`, `GAME_PROVIDER=riot`: публичная работа заблокирована до настройки Production Key, подтверждения фактического одобрения именно ScrimOps, HTTPS, защищённых cookie и контакта ответственного владельца.
 - `RIOT_PROCESSING_DISABLED=1`: аварийная остановка Riot-обработки.
 - `RIOT_TOURNAMENTS_AUTHORIZED=1`: только после проверки оператором применимых региональных условий и необходимой лицензии для реальных публичных турниров.

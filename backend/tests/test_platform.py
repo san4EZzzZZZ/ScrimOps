@@ -894,9 +894,9 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
             await store_rank_page(db,"ru",[{"puuid":"gold"},{"puuid":"gold2"}],"GOLD","II",stamp)
             await store_rank_page(db,"ru",[{"puuid":"old"}],"DIAMOND","I",stamp-RANK_WINDOW_MS-500)
             row={"id":"RU_700","game_version":"16.25.1","queue_id":420,"duration_seconds":1800,"started_at":stamp,"bans":[103,103,99],
-              "participants":[{"puuid":"gold","champion_id":103,"champion":"Ahri","role":"MIDDLE","win":True,"items":[1001]},
-                {"puuid":"new","champion_id":26,"champion":"Zilean","role":"UTILITY","win":False,"items":[2003]},
-                {"puuid":"old","champion_id":99,"champion":"Lux","role":"MIDDLE","win":False,"items":[1001]}]}
+              "participants":[{"puuid":"gold","identity_visible":True,"champion_id":103,"champion":"Ahri","role":"MIDDLE","win":True,"items":[1001]},
+                {"puuid":"new","identity_visible":True,"champion_id":26,"champion":"Zilean","role":"UTILITY","win":False,"items":[2003]},
+                {"puuid":"old","identity_visible":True,"champion_id":99,"champion":"Lux","role":"MIDDLE","win":False,"items":[1001]}]}
             payload,stats=lol.pack_collector_match(row)
             await db.execute(text("INSERT INTO collector_match_archive(platform,match_id,payload,stats) VALUES ('ru','RU_700',:payload,CAST(:stats AS jsonb))"),{"payload":payload,"stats":json.dumps(stats)})
             self.assertTrue(await project_match(db,"ru","RU_700",row))
@@ -923,6 +923,29 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await db.scalar(text("SELECT count(*) FROM tier_observation")),0)
             self.assertEqual(await db.scalar(text("SELECT count(*) FROM tier_snapshot")),0)
             self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_rank_snapshots WHERE puuid='gold'")),0)
+
+    async def test_hidden_rank_correlation_is_never_projected(self):
+        if not self.admin:self.skipTest("PostgreSQL hidden rank isolation")
+        import json
+        from app import lol
+        from app.tier_store import ensure_tier_tables,store_rank_page,project_match,refresh_platform,read_tiers
+        stamp=int(datetime.now(timezone.utc).timestamp()*1000)
+        async with self.sessions.begin() as db:
+            await lol.ensure_collector_tables(db);await ensure_tier_tables(db)
+            players=[{"puuid":"hidden","identity_visible":False,"game_name":"Former","tag_line":"TAG","champion_id":254,"champion":"Vi","role":"JUNGLE","win":True},
+                     {"puuid":"visible","identity_visible":True,"champion_id":64,"champion":"LeeSin","role":"JUNGLE","win":False}]
+            await store_rank_page(db,"ru",[{"puuid":"hidden"},{"puuid":"visible"}],"GOLD","I",stamp)
+            match={"id":"RU_4242","queue_id":420,"game_version":"16.24.1","started_at":stamp,"duration_seconds":1200,"participants":players}
+            blob,stats=lol.pack_collector_match(match)
+            await db.execute(text("INSERT INTO collector_match_archive(platform,match_id,payload,stats) VALUES ('ru','RU_4242',:payload,CAST(:stats AS jsonb))"),{"payload":blob,"stats":json.dumps(stats)})
+            self.assertTrue(await project_match(db,"ru","RU_4242",match))
+            await store_rank_page(db,"ru",[{"puuid":"hidden"}],"DIAMOND","I",stamp+100)
+            await refresh_platform(db,"ru")
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM tier_observation WHERE champion='Vi' AND puuid IS NOT NULL")),0)
+            ranked=await read_tiers(db,"ru","auto","GOLD","ALL")
+            self.assertEqual([x["champion"] for x in ranked["tiers"]],["LeeSin"])
+            aggregate=await read_tiers(db,"ru","auto","ALL","ALL")
+            self.assertEqual({x["champion"] for x in aggregate["tiers"]},{"LeeSin","Vi"})
 
     async def test_mode_collector_discovery_and_pending_are_independent(self):
         if not self.admin:self.skipTest("PostgreSQL mode collection")
@@ -960,7 +983,7 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
             await lol.ensure_collector_tables(db);await ensure_tier_tables(db)
             await store_rank_page(db,"ru",[{"puuid":"p0"}],"GOLD","I",stamp)
             for queue,mid,version,vi_win in [(420,"RU_1","16.24.1",False),(450,"RU_2","16.24.1",True),(2400,"RU_3","16.24.1",False),(450,"RU_4","16.25.1",True)]:
-                participants=[{"puuid":f"p{i}","champion_id":254 if i==0 else i,"champion":"Vi" if i==0 else f"C{i}",
+                participants=[{"puuid":f"p{i}","identity_visible":True,"champion_id":254 if i==0 else i,"champion":"Vi" if i==0 else f"C{i}",
                                "role":"JUNGLE" if queue==420 else "", "win":(i<5)==vi_win} for i in range(10)]
                 match={"id":mid,"queue_id":queue,"game_version":version,"started_at":stamp,"duration_seconds":1200,"participants":participants,"bans":[254]}
                 payload,stats=lol.pack_collector_match(match)
