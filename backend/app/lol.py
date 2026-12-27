@@ -420,6 +420,22 @@ async def restart_history(name, tag, platform):
         logger.exception("Не удалось продолжить обновление истории")
 
 
+HISTORY_DAYS=30
+HISTORY_MAX_MATCHES=200
+
+
+def history_response(row):
+    cutoff=row["cutoff"]
+    low=(cutoff-HISTORY_DAYS*86400)*1000
+    high=cutoff*1000+999
+    records=[m for m in row["matches"] if isinstance(m,dict) and isinstance(m.get("started_at"),int) and low<=m["started_at"]<=high]
+    # Existing historical archives are retained; only the response and future collection are bounded.
+    unique={m["id"]:m for m in records if m.get("id")}
+    matches=sorted(unique.values(),key=lambda m:m["started_at"],reverse=True)[:HISTORY_MAX_MATCHES]
+    limited=row["next_offset"]>=HISTORY_MAX_MATCHES
+    return {"matches":matches,"complete":bool(row["complete"] or limited),"limited":limited,"window_days":HISTORY_DAYS,"max_matches":HISTORY_MAX_MATCHES,"cutoff":cutoff}
+
+
 @router.post("/players/{game_name}/{tag_line}/history")
 async def load_history(game_name: str, tag_line: str, platform: Platform = Platform.ru):
     """Load and persist a small batch, using a fixed cutoff to keep offsets stable."""
@@ -456,13 +472,14 @@ async def load_history(game_name: str, tag_line: str, platform: Platform = Platf
                         WHERE game_name=:name AND tag_line=:tag AND platform=:platform
                     """), params)
                     row = result.mappings().one()
-            if row["complete"]:
-                return {"matches": row["matches"], "complete": True}
+            if row["complete"] or row["next_offset"]>=HISTORY_MAX_MATCHES:
+                return history_response(row)
             puuid, offset, cutoff = row["puuid"], row["next_offset"], row["cutoff"]
             known = {m["id"]: m for m in row["matches"]}
+            batch=min(5,HISTORY_MAX_MATCHES-offset)
             ids = await riot_get(client, routing,
-                f"/lol/match/v5/matches/by-puuid/{quote(puuid, safe='')}/ids?start={offset}&count=5&endTime={cutoff}")
-            for match_id in ids:
+                f"/lol/match/v5/matches/by-puuid/{quote(puuid, safe='')}/ids?start={offset}&count={batch}&startTime={cutoff-HISTORY_DAYS*86400}&endTime={cutoff}")
+            for match_id in ids[:batch]:
                 normalized = known.get(match_id)
                 if normalized is None:
                     match = await riot_get(client, routing, f"/lol/match/v5/matches/{quote(match_id, safe='')}")
@@ -481,7 +498,7 @@ async def load_history(game_name: str, tag_line: str, platform: Platform = Platf
                     if result.rowcount != 1:
                         break
                 offset += 1
-            if len(ids) < 5:
+            if len(ids) < batch or offset>=HISTORY_MAX_MATCHES:
                 async with SessionLocal.begin() as session:
                     await session.execute(text("""
                         UPDATE player_match_history SET complete=true
@@ -489,11 +506,11 @@ async def load_history(game_name: str, tag_line: str, platform: Platform = Platf
                     """), {**params, "offset": offset, "cutoff": cutoff})
             async with SessionLocal.begin() as session:
                 result = await session.execute(text("""
-                    SELECT matches, complete FROM player_match_history
+                    SELECT matches, complete, cutoff, next_offset FROM player_match_history
                     WHERE game_name=:name AND tag_line=:tag AND platform=:platform
                 """), params)
                 current = result.mappings().one()
-                return {"matches": current["matches"], "complete": current["complete"]}
+                return history_response(current)
     except (SQLAlchemyError, OSError):
         logger.exception("Не удалось загрузить историю матчей")
         raise HTTPException(503, "База истории матчей недоступна") from None

@@ -382,6 +382,28 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         await cap.patch(root+f"/members/{mu['id']}/role",json={"role":"member"})
         self.assertEqual((await manager.post(root+"/invitations",json={"user_id":ou["id"],"position":"JUNGLE"})).status_code,403)
 
+    async def test_history_window_and_cap_preserve_existing_archives(self):
+        if not self.admin:self.skipTest("PostgreSQL history integration")
+        from app import lol
+        from unittest.mock import AsyncMock
+        import json
+        cutoff=int(datetime.now(timezone.utc).timestamp())
+        current={"id":"RU_RECENT","started_at":(cutoff-1000)*1000,"queue_id":420}
+        old={"id":"RU_OLD","started_at":(cutoff-40*86400)*1000,"queue_id":420}
+        async with self.sessions.begin() as db:
+            await lol.ensure_history(db)
+            await db.execute(text("INSERT INTO player_match_history (game_name,tag_line,platform,puuid,cutoff,next_offset,complete,matches) VALUES ('raven','ru1','ru','fake-puuid',:cutoff,199,false,CAST(:matches AS jsonb))"),{"cutoff":cutoff,"matches":json.dumps([current,old])})
+        fake=AsyncMock(return_value=["RU_RECENT"])
+        with patch.dict(os.environ,{"GAME_PROVIDER":"riot","RIOT_API_KEY":"test-only-placeholder"}),patch.object(lol,"SessionLocal",self.sessions),patch.object(lol,"riot_get",fake):
+            c=httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test");self.clients.append(c)
+            result=await c.post('/api/v1/lol/players/Raven/RU1/history?platform=ru')
+            self.assertEqual(result.status_code,200,result.text)
+            self.assertTrue(result.json()['limited']);self.assertTrue(result.json()['complete']);self.assertEqual(result.json()['matches'],[current]);self.assertEqual(result.json()['window_days'],30)
+            path=fake.await_args.args[2];self.assertIn(f'startTime={cutoff-30*86400}',path);self.assertIn('count=1',path)
+            await c.post('/api/v1/lol/players/Raven/RU1/history?platform=ru');fake.assert_awaited_once()
+        async with self.sessions.begin() as db:
+            self.assertEqual(await db.scalar(text("SELECT jsonb_array_length(matches) FROM player_match_history")),2)
+
     async def test_dashboard_latest_match_is_saved_profile_only_no_riot(self):
         from app.platform import game_accounts
         from unittest.mock import AsyncMock

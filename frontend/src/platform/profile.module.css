@@ -122,3 +122,10 @@
  .mobileScoreRow .champ strong { display:block;font-size:13px;overflow-wrap:anywhere; }
  .mobileScoreRow .champ small { display:block;font-size:11px;line-height:16px;color:#b4bece;overflow-wrap:anywhere; }
 }
+
+.advancedFilters { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;background:#151a24;border:1px solid #384050;border-radius:10px;padding:16px;margin-bottom:16px; }
+.advancedFilters button { align-self:end; }.unknownResult { background:#28313f!important;color:#b4bece!important; }
+@media(max-width:850px) {.advancedFilters { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:600px) {.advancedFilters { grid-template-columns:1fr; }.filters { flex-wrap:wrap; }.advancedFilters select { min-width:0; } }
+
+.timelineControl { display:grid;gap:8px;margin:12px 0; }.timelineControl label { display:flex;justify-content:space-between;color:#b4bece;font-size:13px; }.timelineControl label strong { color:#f6f8fc; }.timelineControl input { width:100%;accent-color:#68e8ba;cursor:pointer;min-height:32px; }.timelineControl .secondary { width:fit-content; }.match { scroll-margin-top:24px; }

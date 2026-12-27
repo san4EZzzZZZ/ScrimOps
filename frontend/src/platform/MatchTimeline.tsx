@@ -1,4 +1,5 @@
 import { useData } from './api';
+import { useEffect,useState } from 'react';
 import { Empty,Message } from './components';
 import s from './profile.module.css';
 
@@ -24,16 +25,20 @@ function GoldChart({points,checkpoint}:{points:Point[];checkpoint:Point|null}) {
 export function MatchTimeline({matchId,platform,puuid}:{matchId:string;platform:string;puuid?:string}) {
   const params=new URLSearchParams({platform});if(puuid)params.set('player_puuid',puuid);
   const {data,loading,error,refresh}=useData<Timeline|null>('/lol/matches/'+encodeURIComponent(matchId)+'/timeline?'+params,null);
-  const point=data?.checkpoint;
+  const [selected,setSelected]=useState<number|null>(null);
+  useEffect(()=>setSelected(null),[matchId]);
+  const point=selected==null?data?.checkpoint:data?.points[selected];
+  const idx=selected??(data?.points.findIndex(p=>p.timestamp_seconds===data.checkpoint?.timestamp_seconds) ?? -1);
+  const sliderIndex=idx<0?0:idx;
   return <section className={s.timelineSection} aria-label="Ход матча">
     <h3>Ход матча</h3>
     {data?.source==='demo'&&<span className={s.source}>ДЕМОДАННЫЕ</span>}
     {loading?<Empty>Загружаем временную шкалу…</Empty>:error?<><Message error={error}/><button className={s.secondary} onClick={refresh}>Повторить</button></>:!data?.points.length?<Empty>Нет достаточных кадров для расчёта.</Empty>:<div className={s.timelineGrid}>
-      <div className={s.timelineChart}><h4>Разница золота команд</h4><GoldChart points={data.points} checkpoint={point??null}/><p className={s.note}>Значения выше нуля — преимущество своей команды; ниже нуля — преимущество соперника.</p></div>
+      <div className={s.timelineChart}><h4>Разница золота команд</h4><GoldChart points={data.points} checkpoint={point??null}/><div className={s.timelineControl}><label htmlFor={'timeline-point-'+matchId}>Минута матча <strong>{point?time(point.timestamp_seconds):'нет кадра'}</strong></label><input id={'timeline-point-'+matchId} type="range" min={0} max={Math.max(0,data.points.length-1)} value={sliderIndex} onChange={e=>setSelected(Number(e.target.value))}/><button type="button" className={s.secondary} onClick={()=>setSelected(null)}>К 15:00</button></div><p className={s.note}>Значения выше нуля — преимущество своей команды; ниже нуля — преимущество соперника.</p></div>
       <aside className={s.timelineMetrics}><h4>Контрольная точка · {point?time(point.timestamp_seconds):'15:00'}</h4>
         <dl><div><dt>Разница золота</dt><dd>{point?signed(point.gold_diff):'—'}</dd></div><div><dt>Фарм на линии</dt><dd>{point?.player_cs??'—'}</dd></div><div><dt>Разница фарма с соперником</dt><dd>{point?.cs_diff!=null?signed(point.cs_diff):'—'}</dd></div><div><dt>Участие в убийствах за матч</dt><dd>{data.kill_participation!=null?data.kill_participation.toLocaleString('ru-RU')+'%':'—'}</dd></div></dl>
-        {!point&&<p className={s.note}>Нет полного кадра за минуту до 15:00. Пропущенные значения не заменяются нулями.</p>}
-        {point?.cs_diff!=null&&point.cs_diff<0&&<p className={s.note}>Проверь по повтору потерянных миньонов к этой отметке. Причину отставания ещё нужно установить.</p>}
+        {!point&&<p className={s.note}>Нет полного кадра для контрольной точки. Пропущенные значения не заменяются нулями.</p>}
+        {point?.cs_diff!=null&&point.cs_diff<0&&<p className={s.note}>На этой отметке фарм ниже, чем у найденного соперника. Причину отставания нужно выяснить по повтору.</p>}
       </aside></div>}
   </section>;
 }
