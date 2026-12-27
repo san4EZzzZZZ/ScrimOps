@@ -1,5 +1,23 @@
-.kilo
-.vscode
-__pycache__/
-*.pyc
+# Secrets (only the sample is tracked)
+.env
+.env.*
+!.env.example
 *.env
+*.pem
+*.key
+# Local dependencies and build outputs
+node_modules/
+dist/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+# Local tools and saved databases
+.kilo/
+.vscode/
+.idea/
+backups/
+*.dump
+*.sql.gz
+*.sqlite*
