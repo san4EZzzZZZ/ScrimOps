@@ -28,8 +28,11 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 503)
 
     @patch.dict(os.environ, {"RIOT_API_KEY": "test-secret"})
+    @patch("app.main.require_visible",new_callable=AsyncMock)
+    @patch("app.riot_gate.wait_for_slot",new_callable=AsyncMock)
+    @patch("app.riot_gate.record_retry",new_callable=AsyncMock)
     @patch("app.main.httpx.AsyncClient")
-    async def test_player_lookup(self, client_class):
+    async def test_player_lookup(self, client_class, retry, gate, visible):
         fake_client = client_class.return_value.__aenter__.return_value
         fake_client.get = AsyncMock(return_value=httpx.Response(200, json={
             "puuid": "example", "gameName": "Faker", "tagLine": "KR1"
@@ -38,12 +41,16 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json(), {
             "puuid": "example", "game_name": "Faker", "tag_line": "KR1"
         })
-        self.assertEqual(fake_client.get.await_args.kwargs["headers"], {"X-Riot-Token": "test-secret"})
+        self.assertEqual(client_class.call_args.kwargs["headers"], {"X-Riot-Token": "test-secret"})
+        gate.assert_awaited_once()
         self.assertTrue(fake_client.get.await_args.args[0].startswith("https://asia.api.riotgames.com/"))
 
     @patch.dict(os.environ, {"RIOT_API_KEY": "test-secret"})
+    @patch("app.main.require_visible",new_callable=AsyncMock)
+    @patch("app.riot_gate.wait_for_slot",new_callable=AsyncMock)
+    @patch("app.riot_gate.record_retry",new_callable=AsyncMock)
     @patch("app.main.httpx.AsyncClient")
-    async def test_riot_errors_are_handled(self, client_class):
+    async def test_riot_errors_are_handled(self, client_class, retry, gate, visible):
         fake_client = client_class.return_value.__aenter__.return_value
         for upstream, expected in [(404, 404), (403, 502), (429, 429), (500, 502)]:
             with self.subTest(upstream=upstream):

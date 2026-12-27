@@ -17,10 +17,12 @@ from sqlalchemy import text
 
 from app.database import SessionLocal
 from app import demo
+from app.riot_policy import public_match, deployment_errors
+from app.riot_erasure import is_suppressed, fingerprints, document_fingerprints, suppressed_keys
 from app.lol import PLATFORMS, ensure_collector_tables, match_player_ids, normalize_match, pack_collector_match, save_players
 from app.analytics_patch import normalize_patch
 from app.purchase_features import sampled,parse_timeline,PARSER_VERSION
-from app.riot_gate import wait_for_slot,record_retry,retry_seconds,GateBusy,GateUnavailable
+from app.riot_gate import wait_for_slot,record_retry,retry_seconds,GateBusy,GateUnavailable,observe_limits
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -153,6 +155,9 @@ class RiotCollector:
                 await set_state("network_wait")
                 await asyncio.sleep(30)
                 continue
+            try:await observe_limits(SessionLocal,response.headers)
+            except GateUnavailable:
+                await set_state("rate_limited");await asyncio.sleep(30);continue
             if response.status_code == 429:
                 delay=retry_seconds(response.headers.get("Retry-After"))
                 try:await record_retry(SessionLocal,delay)
@@ -164,7 +169,9 @@ class RiotCollector:
             if response.status_code in (401, 403):
                 log.warning("Riot key rejected; check RIOT_API_KEY and restart collector")
                 await set_state("key_rejected")
-                await asyncio.sleep(300)
+                try:await record_retry(SessionLocal,300)
+                except GateUnavailable:pass
+                await asyncio.Event().wait()  # Restart deliberately after correcting the key.
                 continue
             if response.status_code in (500, 502, 503, 504):
                 await set_state("riot_unavailable")
@@ -192,6 +199,8 @@ async def seed_players(riot, shard):
     else:
         entries = await riot.get(shard, f"/lol/league/v4/entries/RANKED_SOLO_5x5/{tier}/{division}?page={page}") or []
     players = [{"platform": PLATFORM, "puuid": e["puuid"]} for e in entries if e.get("puuid")]
+    blocked=await suppressed_keys(set().union(*(fingerprints(puuid=p["puuid"]) for p in players)),SessionLocal)
+    players=[p for p in players if not blocked.intersection(fingerprints(puuid=p["puuid"]))]
     random.shuffle(players)
     players=players[:min(room,100)] # rotate strata rather than fill the pool from one page
     async with SessionLocal.begin() as session:
@@ -221,6 +230,9 @@ async def next_player():
 
 
 async def collect_player(riot, routing, puuid, remaining):
+    if await is_suppressed(fingerprints(puuid=puuid), SessionLocal):
+        await finish_player(puuid,0)
+        return remaining
     await set_state("collecting_matches")
     start = int(datetime.now(timezone.utc).timestamp()) - 30 * 86400
     ids = await riot.get(routing, f"/lol/match/v5/matches/by-puuid/{quote(puuid, safe='')}/ids?startTime={start}&queue=420&start=0&count=10")
@@ -238,6 +250,8 @@ async def collect_player(riot, routing, puuid, remaining):
         if response is None:
             continue
         info = response["info"]
+        if not public_match(info) or info.get("queueId") != 420 or await is_suppressed(document_fingerprints(info), SessionLocal):
+            continue
         participants = info["participants"]
         # Each player came from this match or the ranked list; defensive fallback handles unusual Riot data.
         owner = next((p for p in participants if p.get("puuid") == puuid), None)
@@ -245,6 +259,9 @@ async def collect_player(riot, routing, puuid, remaining):
             log.warning("Match omitted requested participant; skipping")
             continue
         normalized = normalize_match(match_id, info, puuid)
+        # The analytics archive does not need display names; retain only game metrics and the IDs needed for erasure.
+        for p in normalized["participants"]:
+            p.pop("game_name", None); p.pop("tag_line", None)
         payload, stats = pack_collector_match(normalized)
         new=False
         async with SessionLocal.begin() as session:
@@ -257,13 +274,14 @@ async def collect_player(riot, routing, puuid, remaining):
                 new=True;new_matches+=1
                 remaining-=1
         if new:await collect_timeline(riot,routing,match_id,info)
-        # Other participants count toward statistics, not the background seed queue.
-        await save_players(match_player_ids(participants), PLATFORM)
+        # Match participants are not harvested into a searchable identity catalog.
     await finish_player(puuid,new_matches)
     return remaining
 
 
 async def main():
+    if deployment_errors():
+        raise RuntimeError("Deployment blocked by Riot policy configuration")
     if demo.enabled():
         log.info("Demo mode; collector is paused. No Riot requests.")
         await asyncio.Event().wait()

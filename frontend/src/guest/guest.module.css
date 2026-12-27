@@ -693,3 +693,9 @@
 .capabilityLink span { color: var(--guest-accent); margin-left: 3px; font-size: .85em; }
 .capabilityLink:hover { color: var(--guest-accent); }
 .capabilityLink:focus-visible { outline: 2px solid var(--guest-accent); outline-offset: 4px; border-radius: 2px; }
+
+.legalDisclaimer {display:grid;gap:6px;max-width:680px;}
+.legalDisclaimer small {color:var(--guest-muted);font-size:11px;line-height:1.55;}
+.page .footer {padding-block:14px;flex-wrap:wrap;}
+.footerLinks {flex-wrap:wrap;gap:14px;}
+@media(max-width:600px){.page .footer{align-items:flex-start;flex-direction:column;gap:12px}.legalDisclaimer small{font-size:11px}.footerLinks{gap:12px}}

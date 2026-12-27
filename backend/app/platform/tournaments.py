@@ -1,5 +1,6 @@
 """Local single-elimination tournaments with organizer-approved scores."""
 from __future__ import annotations
+import os
 from datetime import datetime
 from typing import Literal
 import math
@@ -86,11 +87,18 @@ async def find(db: DB,id: str,lock: bool=False):
     stmt=select(Tournament).where(Tournament.id==id)
     if lock:stmt=stmt.with_for_update()
     t=await db.scalar(stmt)
-    if not t:raise HTTPException(404,"Турнир не найден")
+    if not t or (not demo.enabled() and t.demo_mode and os.getenv("SCRIMOPS_ACCESS","private")=="public"):raise HTTPException(404,"Турнир не найден")
     return t
 
 
+def guard_live_event(user):
+    if not demo.enabled() and os.getenv("SCRIMOPS_ACCESS","private")=="public":
+        if os.getenv("RIOT_TOURNAMENTS_AUTHORIZED")!="1" or not user.is_admin:
+            raise HTTPException(403,"Публичные турниры создаёт только оператор после проверки региональных правил и лицензии Riot")
+
+
 async def organizer(db: DB,id: str,user: User):
+    guard_live_event(user)
     t=await find(db,id,True)
     if t.organizer_id!=user.id:raise HTTPException(403,"Действие доступно организатору")
     return t
@@ -146,6 +154,7 @@ async def render(db: DB,t: Tournament):
 @router.get("")
 async def list_tournaments(db:DB,platform:Platform|None=None,status:Literal["registration","closed","active","completed"]|None=None,capacity:int|None=Query(None,ge=2,le=16),limit:int=Query(50,ge=1,le=100),offset:int=Query(0,ge=0,le=5000)):
     stmt=select(Tournament).where(Tournament.status!="draft")
+    if not demo.enabled() and os.getenv("SCRIMOPS_ACCESS","private")=="public":stmt=stmt.where(Tournament.demo_mode.is_(False))
     if platform:stmt=stmt.where(Tournament.platform==platform)
     if status=="registration":stmt=stmt.where(Tournament.status=="registration",func.coalesce(Tournament.registration_deadline,Tournament.starts_at)>now())
     elif status=="closed":stmt=stmt.where(or_(Tournament.status=="closed",and_(Tournament.status=="registration",func.coalesce(Tournament.registration_deadline,Tournament.starts_at)<=now())))
@@ -177,6 +186,7 @@ def validated_event(body:Create,demonstration:bool):
 
 @router.post("",status_code=201)
 async def create(body:Create,db:DB,user:Writer):
+    guard_live_event(user)
     demonstration=demo.enabled();values=validated_event(body,demonstration)
     t=Tournament(**values,organizer_id=user.id,demo_mode=demonstration,status="registration" if body.publish else "draft")
     db.add(t);await db.commit();return await render(db,t)

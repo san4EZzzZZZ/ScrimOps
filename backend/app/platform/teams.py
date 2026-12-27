@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, func, or_, update
 from sqlalchemy.exc import IntegrityError
+from app import demo
 from .auth import DB, Reader, Writer, user_public
 from .models import User, Listing, Team, Membership, Invitation, Notification, UserPreference, now
 
@@ -131,6 +132,12 @@ async def my_listing(db: DB, user: Reader):
 
 @router.put("/listings/me")
 async def update_listing(body: ListingInput, db: DB, user: Writer):
+    if body.riot_id:
+        from app.riot_erasure import fingerprints
+        from .models import RiotErasureKey
+        n,t=body.riot_id.split("#",1)
+        if await db.scalar(select(RiotErasureKey.digest).where(RiotErasureKey.digest.in_(fingerprints(name=n,tag=t))).limit(1)):
+            raise HTTPException(422,"Этот Riot ID недоступен для публикации")
     item = await db.get(Listing, user.id)
     if item is None:
         item = Listing(user_id=user.id, **body.model_dump())
@@ -152,11 +159,11 @@ async def listings(db: DB, platform: Platform | None = None, position: Position 
     if position:
         stmt = stmt.where(Listing.position == position)
     if search.strip():
-        q=search.strip().casefold();stmt=stmt.where(or_(func.lower(User.display_name).contains(q,autoescape=True),func.lower(Listing.riot_id).contains(q,autoescape=True)))
+        q=search.strip().casefold();stmt=stmt.where(or_(func.lower(User.display_name).contains(q,autoescape=True),func.lower(Listing.riot_id).contains(q,autoescape=True)) if demo.enabled() else func.lower(User.display_name).contains(q,autoescape=True))
     if rank.strip():stmt=stmt.where(func.lower(Listing.rank).contains(rank.strip().casefold(),autoescape=True))
     if availability.strip():stmt=stmt.where(func.lower(Listing.availability).contains(availability.strip().casefold(),autoescape=True))
     rows = (await db.execute(stmt.order_by(Listing.updated_at.desc(),User.id).offset(offset).limit(limit))).all()
-    return [listing_json(item, owner) for item, owner in rows]
+    return [listing_json(item, owner) if demo.enabled() else {**listing_json(item,owner),"riot_id":""} for item, owner in rows]
 
 
 @router.get("/teams")

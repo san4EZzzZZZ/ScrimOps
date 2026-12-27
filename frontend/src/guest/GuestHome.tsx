@@ -2,7 +2,6 @@ import { useState,useRef,useEffect,type ReactNode } from 'react';
 import * as Dialog from 'radix-ui/dialog';
 import { PlayerSearch, type SearchPlayer } from './PlayerSearch';
 import symbol from './assets/scrimops-mark.svg';
-import league from './assets/league-mark.svg';
 import wordmark from './assets/scrimops-wordmark.svg';
 import styles from './guest.module.css';
 import { useData } from '../platform/api';
@@ -86,7 +85,7 @@ export function AppHeader({ accountName, active }: { accountName?: string; activ
         <img src={symbol} width="32" height="32" alt="" />
       </a>
       <label className={styles.game}>
-        <img src={league} width="24" height="24" alt="" />
+        <span aria-hidden="true">◈</span>
         <select aria-label="Игра" value="league" onChange={e=>{if(e.target.value!=='league')window.location.hash='#games'}}>
           <option value="league">League of Legends</option>
           <option value="valorant">VALORANT · скоро</option>
@@ -199,9 +198,9 @@ export function GuestHome({ children, hasProfile, loading, error, onSearch, acco
 
 export function SiteFooter() {
   return <footer className={styles.footer}>
-    <span>© 2026 ScrimOps</span>
+    <div className={styles.legalDisclaimer}><span>© 2026 ScrimOps</span><small lang="en">ScrimOps is not endorsed by Riot Games and does not reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games and all associated properties are trademarks or registered trademarks of Riot Games, Inc.</small></div>
     <div className={styles.footerLinks}>
-      <a href="#about">О сервисе</a>
+      <a href="#about">О сервисе</a><a href="#data-policy">Данные и приватность</a><a href="#terms">Условия</a>
       <a href="#support">Поддержка</a>
     </div>
   </footer>;

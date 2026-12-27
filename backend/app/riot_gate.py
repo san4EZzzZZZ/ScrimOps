@@ -21,7 +21,7 @@ class GateUnavailable(Exception):pass
 def interval_seconds():
     try:
         value=float(os.getenv("RIOT_SHARED_INTERVAL_SECONDS","1.3"))
-        return max(.05,min(60.0,value)) if math.isfinite(value) else 1.3
+        return max(1.3,min(60.0,value)) if math.isfinite(value) else 1.3
     except (TypeError,ValueError):return 1.3
 
 
@@ -65,3 +65,29 @@ async def record_retry(sessions,value):
             await db.execute(text("UPDATE riot_shared_gate SET cooldown_until=GREATEST(cooldown_until,EXTRACT(EPOCH FROM clock_timestamp())+:seconds) WHERE id=1"),{"seconds":seconds})
     except (SQLAlchemyError,OSError) as exc:raise GateUnavailable() from exc
     return seconds
+
+
+def observed_cooldown(headers):
+    """Stop before exceeding an advertised application/method window.
+
+    Conservative global pause for a saturated window; malformed/missing headers
+    fall back to the minimum pacing and normal 429 handling.
+    """
+    cooldown=0
+    for stem in ("X-App-Rate-Limit","X-Method-Rate-Limit"):
+        try:
+            limits={int(period):int(limit) for limit,period in
+                    (part.split(":") for part in headers.get(stem,"").split(",") if part)}
+            counts={int(period):int(count) for count,period in
+                    (part.split(":") for part in headers.get(stem+"-Count","").split(",") if part)}
+            for period,limit in limits.items():
+                if period>0 and limit>0 and counts.get(period,0)>=limit:
+                    cooldown=max(cooldown,min(period,86400))
+        except (ValueError,TypeError):
+            continue
+    return cooldown
+
+
+async def observe_limits(sessions,headers):
+    seconds=observed_cooldown(headers)
+    if seconds:await record_retry(sessions,seconds)

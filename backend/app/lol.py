@@ -15,6 +15,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import SessionLocal
 from app import demo
+from app.riot_policy import public_match, public_record, public_profile, visible_identity
+from app.riot_erasure import fingerprints, document_fingerprints, is_suppressed, require_visible
 
 router = APIRouter(prefix="/api/v1/lol", tags=["League of Legends"])
 logger = logging.getLogger(__name__)
@@ -95,7 +97,7 @@ async def read_cached_profile(name, tag, platform, count):
             """), {"name": name.casefold(), "tag": tag.casefold(), "platform": platform, "count": count})
             row = result.mappings().first()
             if row:
-                return {**row["data"], "updated_at": row["updated_at"].isoformat(), "from_cache": True}
+                return public_profile({**row["data"], "updated_at": row["updated_at"].isoformat(), "from_cache": True})
     except (SQLAlchemyError, OSError):
         logger.exception("Не удалось прочитать сохранённый профиль")
     return None
@@ -151,8 +153,7 @@ def match_player_ids(participants):
 def match_player_details(player):
     """Keep the scoreboard data returned by Match-V5 for a participant."""
     return {
-        "game_name": player.get("riotIdGameName"),
-        "tag_line": player.get("riotIdTagline"),
+        "identity_visible": visible_identity(player),
         "puuid": player.get("puuid"),
         "team_id": player.get("teamId"),
         "win": player.get("win"),
@@ -187,7 +188,7 @@ def normalize_match(match_id, info, puuid):
         "started_at": info.get("gameStartTimestamp"), "player_puuid": puuid,
         "participants": [match_player_details(p) for p in info["participants"]],
         "bans": [ban.get("championId") for team in info.get("teams", []) for ban in team.get("bans", []) if ban.get("championId", -1) > 0] if "teams" in info else None,
-        "game_version": info.get("gameVersion"),
+        "game_version": info.get("gameVersion"), "game_type": info.get("gameType", "MATCHED_GAME"),
     }
 
 
@@ -376,24 +377,10 @@ async def player_suggestions(q: str = Query(min_length=2, max_length=64), platfo
     query = q.strip()
     if demo.enabled():
         return demo.suggestions(query,platform.value) if len(query)>=2 else []
-    if len(query) < 2:
-        return []
-    pattern = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-    try:
-        async with SessionLocal.begin() as session:
-            await ensure_player_catalog(session)
-            result = await session.execute(text("""
-                SELECT game_name, tag_line, platform FROM player_catalog
-                WHERE platform = :platform AND (game_name || '#' || tag_line) ILIKE :pattern ESCAPE '\\'
-                ORDER BY updated_at DESC LIMIT 8
-            """), {"pattern": pattern, "platform": platform.value})
-            return [dict(row) for row in result.mappings()]
-    except (SQLAlchemyError, OSError):
-        raise HTTPException(503, "Подсказки временно недоступны") from None
-
+    return []  # Real profiles are resolved only by an explicitly entered Riot ID.
 
 async def riot_get(client, host, path):
-    from app.riot_gate import wait_for_slot,record_retry,GateBusy,GateUnavailable,retry_seconds
+    from app.riot_gate import wait_for_slot,record_retry,GateBusy,GateUnavailable,retry_seconds,observe_limits
     try:
         await wait_for_slot(SessionLocal)
     except GateBusy as exc:
@@ -404,9 +391,13 @@ async def riot_get(client, host, path):
         response = await client.get(f"https://{host}.api.riotgames.com{path}")
     except httpx.RequestError:
         raise HTTPException(502, "Не удалось связаться с Riot API") from None
+    try:await observe_limits(SessionLocal,response.headers)
+    except GateUnavailable:raise HTTPException(503,"Контроль лимитов Riot недоступен") from None
     if response.status_code == 404:
         raise HTTPException(404, "Данные игрока не найдены на выбранном сервере")
     if response.status_code in (401, 403):
+        try:await record_retry(SessionLocal,300)
+        except GateUnavailable:pass
         raise HTTPException(502, "Riot API отклонил ключ: проверьте RIOT_API_KEY")
     if response.status_code == 429:
         seconds=retry_seconds(response.headers.get("Retry-After"))
@@ -453,7 +444,7 @@ def history_response(row):
     cutoff=row["cutoff"]
     low=(cutoff-HISTORY_DAYS*86400)*1000
     high=cutoff*1000+999
-    records=[m for m in row["matches"] if isinstance(m,dict) and isinstance(m.get("started_at"),int) and low<=m["started_at"]<=high]
+    records=[m for m in public_profile({"matches":row["matches"]})["matches"] if isinstance(m.get("started_at"),int) and low<=m["started_at"]<=high]
     # Existing historical archives are retained; only the response and future collection are bounded.
     unique={m["id"]:m for m in records if m.get("id")}
     matches=sorted(unique.values(),key=lambda m:m["started_at"],reverse=True)[:HISTORY_MAX_MATCHES]
@@ -466,6 +457,7 @@ async def load_history(game_name: str, tag_line: str, platform: Platform = Platf
     """Load and persist a small batch, using a fixed cutoff to keep offsets stable."""
     if demo.enabled():
         return {"matches":demo.matches(demo.player(game_name,tag_line,platform.value)),"complete":True,"source":"demo"}
+    await require_visible(fingerprints(name=game_name,tag=tag_line), SessionLocal)
     key = os.getenv("RIOT_API_KEY", "").strip()
     if not key:
         raise HTTPException(503, "RIOT_API_KEY не задан в .env")
@@ -480,17 +472,20 @@ async def load_history(game_name: str, tag_line: str, platform: Platform = Platf
             """), params)
             row = result.mappings().first()
         async with httpx.AsyncClient(timeout=10, headers={"X-Riot-Token": key}) as client:
-            if not row:
-                account = await riot_get(client, "europe" if routing == "sea" else routing,
-                    f"/riot/account/v1/accounts/by-riot-id/{quote(game_name, safe='')}/{quote(tag_line, safe='')}")
-                puuid = account["puuid"]
+            account = await riot_get(client, "europe" if routing == "sea" else routing,
+                f"/riot/account/v1/accounts/by-riot-id/{quote(game_name, safe='')}/{quote(tag_line, safe='')}")
+            await require_visible(document_fingerprints(account), SessionLocal)
+            puuid = account["puuid"]
+            if not row or row["puuid"] != puuid:
                 # Confirm that this is a League account on the chosen platform.
                 await riot_get(client, shard, f"/lol/summoner/v4/summoners/by-puuid/{quote(puuid, safe='')}")
                 async with SessionLocal.begin() as session:
                     await session.execute(text("""
                         INSERT INTO player_match_history (game_name, tag_line, platform, puuid, cutoff)
                         VALUES (:name, :tag, :platform, :puuid, :cutoff)
-                        ON CONFLICT DO NOTHING
+                        ON CONFLICT (game_name,tag_line,platform) DO UPDATE SET puuid=EXCLUDED.puuid,
+                            cutoff=EXCLUDED.cutoff,next_offset=0,complete=false,matches='[]'::jsonb
+                        WHERE player_match_history.puuid<>EXCLUDED.puuid
                     """), {**params, "puuid": puuid, "cutoff": int(datetime.now(timezone.utc).timestamp())})
                     result = await session.execute(text("""
                         SELECT puuid, cutoff, next_offset, complete, matches FROM player_match_history
@@ -500,6 +495,7 @@ async def load_history(game_name: str, tag_line: str, platform: Platform = Platf
             if row["complete"] or row["next_offset"]>=HISTORY_MAX_MATCHES:
                 return history_response(row)
             puuid, offset, cutoff = row["puuid"], row["next_offset"], row["cutoff"]
+            await require_visible(fingerprints(puuid=puuid), SessionLocal)
             known = {m["id"]: m for m in row["matches"]}
             batch=min(5,HISTORY_MAX_MATCHES-offset)
             ids = await riot_get(client, routing,
@@ -509,8 +505,13 @@ async def load_history(game_name: str, tag_line: str, platform: Platform = Platf
                 if normalized is None:
                     match = await riot_get(client, routing, f"/lol/match/v5/matches/{quote(match_id, safe='')}")
                     info = match["info"]
-                    normalized = normalize_match(match_id, info, puuid)
-                    await save_players(match_player_ids(info["participants"]), platform.value)
+                    owner = next((p for p in info.get("participants", []) if p.get("puuid") == puuid), {})
+                    if public_match(info) and visible_identity(owner) and not await is_suppressed(document_fingerprints(info), SessionLocal):
+                        normalized = normalize_match(match_id, info, puuid)
+                if normalized is not None and not public_record(normalized):
+                    normalized = None
+                # A private/unsupported match still advances the upstream cursor; no data is stored.
+                batch_data = [normalized] if normalized is not None else []
                 # Atomic cursor advancement prevents duplicates if two tabs load the same batch.
                 async with SessionLocal.begin() as session:
                     result = await session.execute(text("""
@@ -518,7 +519,7 @@ async def load_history(game_name: str, tag_line: str, platform: Platform = Platf
                             THEN matches ELSE matches || CAST(:match AS jsonb) END,
                             next_offset = next_offset + 1
                         WHERE game_name=:name AND tag_line=:tag AND platform=:platform AND next_offset=:offset AND cutoff=:cutoff
-                    """), {**params, "offset": offset, "cutoff": cutoff, "match": json.dumps([normalized], ensure_ascii=False),
+                    """), {**params, "offset": offset, "cutoff": cutoff, "match": json.dumps(batch_data, ensure_ascii=False),
                             "needle": json.dumps([{"id": match_id}])})
                     if result.rowcount != 1:
                         break
@@ -547,10 +548,7 @@ async def load_history(game_name: str, tag_line: str, platform: Platform = Platf
 async def player_profile(game_name: str, tag_line: str, platform: Platform = Platform.ru, count: int = Query(5, ge=1, le=10), refresh: bool = False):
     if demo.enabled():
         return demo.profile(game_name,tag_line,platform.value,count)
-    if not refresh:
-        cached = await read_cached_profile(game_name, tag_line, platform.value, count)
-        if cached:
-            return cached
+    await require_visible(fingerprints(name=game_name,tag=tag_line), SessionLocal)
     key = os.getenv("RIOT_API_KEY", "").strip()
     if not key:
         raise HTTPException(503, "RIOT_API_KEY не задан в .env")
@@ -559,6 +557,11 @@ async def player_profile(game_name: str, tag_line: str, platform: Platform = Pla
         account = await riot_get(client, "europe" if routing == "sea" else routing,
             f"/riot/account/v1/accounts/by-riot-id/{quote(game_name, safe='')}/{quote(tag_line, safe='')}")
         try:
+            await require_visible(document_fingerprints(account), SessionLocal)
+            if not refresh:
+                cached = await read_cached_profile(game_name, tag_line, platform.value, count)
+                if cached and cached.get("puuid")==account["puuid"]:
+                    return {**cached,"game_name":account.get("gameName"),"tag_line":account.get("tagLine")}
             puuid = quote(account["puuid"], safe="")
             summoner = await riot_get(client, shard, f"/lol/summoner/v4/summoners/by-puuid/{puuid}")
             ranks = await riot_get(client, shard, f"/lol/league/v4/entries/by-puuid/{puuid}")
@@ -568,32 +571,17 @@ async def player_profile(game_name: str, tag_line: str, platform: Platform = Pla
             for match_id in ids:
                 match = await riot_get(client, routing, f"/lol/match/v5/matches/{quote(match_id, safe='')}")
                 info = match["info"]
-                await save_players(match_player_ids(info["participants"]), platform.value)
-                participant = next(p for p in info["participants"] if p["puuid"] == account["puuid"])
-                matches.append({
-                    "id": match_id, "champion": participant.get("championName"),
-                    "champion_id": participant.get("championId"),
-                    "win": participant.get("win"), "kills": participant.get("kills"),
-                    "deaths": participant.get("deaths"), "assists": participant.get("assists"),
-                    "cs": participant.get("totalMinionsKilled", 0) + participant.get("neutralMinionsKilled", 0),
-                    "damage": participant.get("totalDamageDealtToChampions"),
-                    "vision": participant.get("visionScore"),
-                    "gold": participant.get("goldEarned"),
-                    "role": participant.get("teamPosition"),
-                    "queue_id": info.get("queueId"), "duration_seconds": info.get("gameDuration"),
-                    "started_at": info.get("gameStartTimestamp"),
-                    "player_puuid": account["puuid"],
-                    "participants": [match_player_details(p) for p in info["participants"]],
-                    "bans": [ban.get("championId") for team in info.get("teams", []) for ban in team.get("bans", []) if ban.get("championId", -1) > 0] if "teams" in info else None,
-                    "game_version": info.get("gameVersion"),
-                })
-            profile = {"game_name": account.get("gameName"), "tag_line": account.get("tagLine"),
+                owner = next((p for p in info.get("participants", []) if p.get("puuid") == account["puuid"]), {})
+                if not public_match(info) or not visible_identity(owner) or await is_suppressed(document_fingerprints(info), SessionLocal):
+                    continue
+                matches.append(normalize_match(match_id, info, account["puuid"]))
+            profile = {"puuid":account["puuid"], "game_name": account.get("gameName"), "tag_line": account.get("tagLine"),
                     "platform": platform.value, "summoner_level": summoner.get("summonerLevel"),
-                    "profile_icon_id": summoner.get("profileIconId"), "ranks": ranks, "matches": matches}
+                    "profile_icon_id": summoner.get("profileIconId"), "ranks": [{k:r.get(k) for k in ("queueType","tier","rank","leaguePoints","wins","losses","hotStreak","veteran","freshBlood","inactive")} for r in ranks if isinstance(r,dict)], "matches": matches}
             updated_at = await save_profile_cache(game_name, tag_line, platform.value, count, profile)
             if refresh:
                 await restart_history(game_name, tag_line, platform.value)
-            return {**profile, "updated_at": updated_at or datetime.now(timezone.utc).isoformat(),
+            return {**public_profile(profile), "updated_at": updated_at or datetime.now(timezone.utc).isoformat(),
                     "from_cache": False, "cache_saved": updated_at is not None}
         except (KeyError, TypeError, StopIteration):
             raise HTTPException(502, "Riot API вернул некорректные данные") from None
@@ -617,13 +605,14 @@ async def match_timeline(match_id: str, platform: Platform=Platform.ru,
         match=await riot_get(client,routing,base)
         info=match.get("info",{}) if isinstance(match,dict) else {}
         # Restrict to public queues used by this MVP. Custom/private and other modes require separate authorization.
-        if info.get("queueId") not in {400,420,430,440,450,490}:
+        if not public_match(info):
             raise HTTPException(403,"Таймлайн доступен только для поддерживаемых публичных очередей")
+        await require_visible(document_fingerprints(info), SessionLocal)
         participants=info.get("participants",[])
         if not isinstance(participants,list):
             raise HTTPException(502,"Riot вернул некорректный состав")
         participants=[p for p in participants if isinstance(p,dict)]
-        if player_puuid and not any(p.get("puuid")==player_puuid for p in participants):
+        if player_puuid and not any(p.get("puuid")==player_puuid and visible_identity(p) for p in participants):
             raise HTTPException(404,"Игрок не найден в этом матче")
         timeline=await riot_get(client,routing,base+"/timeline")
         frames=timeline.get("info",{}).get("frames",[]) if isinstance(timeline,dict) else []

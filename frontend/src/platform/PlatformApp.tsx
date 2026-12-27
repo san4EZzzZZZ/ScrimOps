@@ -25,7 +25,7 @@ export function PlatformApp({view,auth,assets}:{view:PlatformView;auth:AuthState
   const user=auth.user;
   let content;
   if(auth.loading)content=<Empty>Загрузка…</Empty>;
-  else if(['not-found','riot-help','about','games','plans','faq','offline'].includes(view))content=<InfoPage view={view}/>;
+  else if(['not-found','riot-help','about','data-policy','terms','games','plans','faq','offline'].includes(view))content=<InfoPage view={view}/>;
   else if(view==='support')content=<SupportPage user={user}/>;
   else if(view==='design-system')content=<DesignSystemPage/>;
   else if(view==='reset'||view==='new-password')content=<RecoveryPage key={view} reset={view==='new-password'}/>;

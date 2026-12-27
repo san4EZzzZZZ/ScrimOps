@@ -12,6 +12,8 @@ ScrimOps is an academic information-system project for League of Legends, focuse
 
 The analytics module aggregates a bounded sample of Ranked Solo/Duo matches. It presents observed champion, role and final-item statistics with sample sizes and clear uncertainty labels. Historical and demonstration data are distinguished from current live data. The prototype groups observations by patch and can selectively process timelines for start items and build sequences, with transparent coverage. It is not a real-time competitive-assistance tool, does not expose hidden players, and does not create an alternate player skill rating/MMR/ELO. It is independent of Riot Games and does not claim endorsement or ownership verification.
 
+The live profile flow resolves the current Riot ID before reusing cached data. Historical participant Riot IDs, hidden identities, custom queues, Arena and unsupported queues are not returned. Verified erasure requests have an operator-only dry-run and removal workflow. Real public tournament creation is restricted to the operator after applicable regional authorization.
+
 A small private prototype has been developed using FastAPI, PostgreSQL and React. The demonstration uses fictional game data so the core user flow is reproducible without a Riot API key. Real Riot lookups are performed server-side only; keys are stored in the runtime environment, with caching, deduplication, bounded collection and handling of API rate limits. A production key is requested for this single product before a public launch. Application will be updated for any future RSO or other separately approved API use.
 
 ## Requested API access
@@ -24,10 +26,10 @@ A small private prototype has been developed using FastAPI, PostgreSQL and React
 
 ## Evidence to attach
 
-- Source: https://github.com/san4EZzzZZZ/ScrimOps/tree/dot/mvp (baseline) and the validated extension branch when ready.
+- Source: https://github.com/san4EZzzZZZ/ScrimOps/tree/dot/riot-compliance (compliance candidate).
 - Desktop and mobile screenshots; ideally a short recording walking through real UI flows in the demonstration environment.
 - Public prototype URL: **not yet deployed**. Supply the actual accessible URL after a separate deployment decision; never invent one. If a reviewed prototype behind access controls is accepted, provide their requested review method, not account passwords.
-- Privacy policy / data handling, user-facing Riot disclaimer, deletion contact, and support contact: prepare before submission. Actual contacts must be supplied/approved by the owner; do not make up an institutional affiliation or professor's name.
+- Public data-handling/terms screens and Riot disclaimer are implemented. Actual owner details, contact, hosting, retention, privacy review and final review URL are still required; do not invent affiliations. See RIOT_COMPLIANCE.md.
 - Describe realistic traffic and bounds: one worker in the pilot, 15,000 daily worker request limit per configured region, 10,000 unique background matches in a rolling 30-day window, seed queue capped for new additions at 5,000. Interactive UI and worker share a conservative PostgreSQL request interval (1.3 seconds by default across all regions), including retries, and persist the Riot 429 cooldown. Validate against the actual approved per-app and per-method quotas before public launch. No production key or live rate tests have been performed.
 
 ## Key handling and launch checklist
@@ -39,3 +41,5 @@ A small private prototype has been developed using FastAPI, PostgreSQL and React
 5. Test with minimal authorized server-side requests and inspect status without displaying token. Observe rate limit headers and 429 `Retry-After`. Verify real data, real latency, privacy handling and error states. Rotate if exposed; public code remains independent of secret.
 
 Official reading: [Developer Portal](https://developer.riotgames.com/docs/portal), [LoL developer policy and API guide](https://developer.riotgames.com/docs/lol), [Developer Portal Overview](https://support-developer.riotgames.com/hc/en-us/articles/22698431229203-Developer-Portal-Overview), [General policies](https://developer.riotgames.com/policies/general), [FAQ](https://developer.riotgames.com/docs/faqs).
+
+See the [technical compliance matrix and operational gate checklist](RIOT_COMPLIANCE.md). Production approval, actual domain verification and a legal/privacy review of the real deployment remain outstanding.

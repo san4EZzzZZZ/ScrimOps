@@ -2,12 +2,15 @@ import os
 from urllib.parse import quote
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from app.riot_policy import deployment_errors, legal_details
+from app.riot_erasure import require_visible, fingerprints, document_fingerprints
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import SessionLocal
-from app.lol import router as lol_router
+from app.lol import router as lol_router, riot_get
 from app import demo
 from app.platform.auth import router as auth_router
 from app.platform.teams import router as teams_router
@@ -27,6 +30,24 @@ app = FastAPI(
     description="Управление киберспортивной платформой ScrimOps",
     version="0.1.0",
 )
+
+@app.middleware("http")
+async def deployment_guard(request: Request, call_next):
+    if deployment_errors():
+        return JSONResponse({"detail": "Публичный запуск заблокирован: проверьте параметры допуска Riot и безопасности."}, status_code=503)
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get("/api/v1/legal")
+def legal():
+    info = legal_details()
+    return {**info, "is_live": info["provider"] == "riot"}
+
 
 app.include_router(lol_router)
 app.include_router(auth_router)
@@ -75,29 +96,11 @@ async def get_player(
         f"https://{region}.api.riotgames.com/riot/account/v1/accounts/by-riot-id/"
         f"{quote(game_name, safe='')}/{quote(tag_line, safe='')}"
     )
+    await require_visible(fingerprints(name=game_name,tag=tag_line))
+    async with httpx.AsyncClient(timeout=10.0, headers={"X-Riot-Token": api_key}) as client:
+        account = await riot_get(client, region, url.split(".api.riotgames.com", 1)[1])
+    await require_visible(document_fingerprints(account))
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.get(url, headers={"X-Riot-Token": api_key})
-    except httpx.RequestError:
-        raise HTTPException(status_code=502, detail="Не удалось связаться с Riot API") from None
-
-    if response.status_code == 404:
-        raise HTTPException(status_code=404, detail="Аккаунт Riot не найден")
-    if response.status_code in (401, 403):
-        raise HTTPException(status_code=502, detail="Riot API отклонил ключ: проверьте RIOT_API_KEY")
-    if response.status_code == 429:
-        headers = {}
-        if "Retry-After" in response.headers:
-            headers["Retry-After"] = response.headers["Retry-After"]
-        raise HTTPException(status_code=429, detail="Превышен лимит запросов Riot API", headers=headers)
-    if not response.is_success:
-        raise HTTPException(status_code=502, detail="Riot API вернул ошибку")
-    try:
-        account = response.json()
-        return {
-            "puuid": account["puuid"],
-            "game_name": account.get("gameName"),
-            "tag_line": account.get("tagLine"),
-        }
+        return {"puuid": account["puuid"], "game_name": account.get("gameName"), "tag_line": account.get("tagLine")}
     except (ValueError, KeyError, TypeError, AttributeError):
         raise HTTPException(status_code=502, detail="Riot API вернул некорректные данные") from None

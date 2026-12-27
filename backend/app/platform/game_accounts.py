@@ -8,10 +8,11 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 import httpx
 from app import demo
+from app.riot_erasure import require_visible, fingerprints, document_fingerprints
 from app.lol import PLATFORMS, riot_get, read_cached_profile
 from .auth import DB, Reader, Writer
 from .teams import Platform
-from .models import GameLink
+from .models import GameLink, RiotErasureKey
 
 router=APIRouter(prefix="/api/v1/game-accounts",tags=["Игровые профили"])
 
@@ -65,6 +66,8 @@ async def add_link(body:Create,db:DB,user:Writer):
     name,tag=body.game_name,body.tag_line
     puuid=None
     source="manual"
+    if not demo.enabled() and await db.scalar(select(RiotErasureKey.digest).where(RiotErasureKey.digest.in_(fingerprints(name=name,tag=tag))).limit(1)):
+        raise HTTPException(404,"Данные недоступны")
     if body.lookup:
         if demo.enabled():
             p=demo.player(name,tag,body.platform)
@@ -78,6 +81,8 @@ async def add_link(body:Create,db:DB,user:Writer):
                    f"/riot/account/v1/accounts/by-riot-id/{quote(name,safe='')}/{quote(tag,safe='')}")
                 if not isinstance(p,dict) or not isinstance(p.get("puuid"),str):
                     raise HTTPException(502,"Riot не вернул идентификатор профиля")
+                if await db.scalar(select(RiotErasureKey.digest).where(RiotErasureKey.digest.in_(document_fingerprints(p))).limit(1)):
+                    raise HTTPException(404,"Данные недоступны")
                 puuid=p["puuid"]
                 await riot_get(client,shard,f"/lol/summoner/v4/summoners/by-puuid/{quote(puuid,safe='')}")
                 name,tag,source=p.get("gameName") or name,p.get("tagLine") or tag,"riot_lookup"

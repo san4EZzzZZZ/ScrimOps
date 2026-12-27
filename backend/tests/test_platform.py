@@ -672,6 +672,34 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await b.get('/api/v1/teams',params={"position":"TOP","search":"Catalog Hawks"})).json(),[])
         self.assertEqual((await b.post('/api/v1/teams/'+team['id']+'/applications',json={"position":"MIDDLE","note":"hi"})).status_code,201)
 
+    async def test_verified_riot_erasure_removes_compressed_and_cached_records(self):
+        if not self.admin:self.skipTest("PostgreSQL JSONB erasure integration")
+        from app import lol
+        from app.riot_erasure import erase,is_suppressed,fingerprints
+        import json
+        record={"id":"RU_1","queue_id":420,"participants":[{"puuid":"target","champion":"Ahri"}]}
+        keep={"id":"RU_2","queue_id":420,"participants":[{"puuid":"other","champion":"Lux"}]}
+        async with self.sessions.begin() as db:
+            await lol.ensure_collector_tables(db)
+            await lol.ensure_profile_cache(db)
+            for match in (record,keep):
+                payload,stats=lol.pack_collector_match(match)
+                await db.execute(text("INSERT INTO collector_match_archive(platform,match_id,payload,stats) VALUES ('ru',:id,:payload,CAST(:stats AS jsonb))"),{"id":match["id"],"payload":payload,"stats":json.dumps(stats)})
+            await db.execute(text("INSERT INTO collector_queue(platform,puuid) VALUES ('ru','target'),('ru','other')"))
+            await db.execute(text("INSERT INTO player_profile_cache(game_name,tag_line,platform,match_count,data) VALUES ('owner','tag','ru',2,CAST(:d AS jsonb))"),{"d":json.dumps({"matches":[record,keep]})})
+        subject={"puuid":"target","game_name":"Target","tag_line":"TAG"}
+        check=await erase(subject,False,self.sessions)
+        self.assertEqual(check["collector_match_archive"],1)
+        self.assertFalse(await is_suppressed(fingerprints("target"),self.sessions))
+        applied=await erase(subject,True,self.sessions)
+        self.assertEqual(applied["collector_match_archive"],1)
+        self.assertTrue(await is_suppressed(fingerprints("target"),self.sessions))
+        async with self.sessions.begin() as db:
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_match_archive WHERE match_id='RU_2'")),1)
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_match_archive WHERE match_id='RU_1'")),0)
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM player_profile_cache")),0)
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_queue WHERE puuid='target'")),0)
+
     async def test_history_window_and_cap_preserve_existing_archives(self):
         if not self.admin:self.skipTest("PostgreSQL history integration")
         from app import lol
@@ -683,14 +711,14 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         async with self.sessions.begin() as db:
             await lol.ensure_history(db)
             await db.execute(text("INSERT INTO player_match_history (game_name,tag_line,platform,puuid,cutoff,next_offset,complete,matches) VALUES ('raven','ru1','ru','fake-puuid',:cutoff,199,false,CAST(:matches AS jsonb))"),{"cutoff":cutoff,"matches":json.dumps([current,old])})
-        fake=AsyncMock(return_value=["RU_RECENT"])
+        fake=AsyncMock(side_effect=[{"puuid":"fake-puuid","gameName":"Raven","tagLine":"RU1"},["RU_RECENT"],{"puuid":"fake-puuid","gameName":"Raven","tagLine":"RU1"}])
         with patch.dict(os.environ,{"GAME_PROVIDER":"riot","RIOT_API_KEY":"test-only-placeholder"}),patch.object(lol,"SessionLocal",self.sessions),patch.object(lol,"riot_get",fake):
             c=httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test");self.clients.append(c)
             result=await c.post('/api/v1/lol/players/Raven/RU1/history?platform=ru')
             self.assertEqual(result.status_code,200,result.text)
             self.assertTrue(result.json()['limited']);self.assertTrue(result.json()['complete']);self.assertEqual(result.json()['matches'],[current]);self.assertEqual(result.json()['window_days'],30)
             path=fake.await_args.args[2];self.assertIn(f'startTime={cutoff-30*86400}',path);self.assertIn('count=1',path)
-            await c.post('/api/v1/lol/players/Raven/RU1/history?platform=ru');fake.assert_awaited_once()
+            await c.post('/api/v1/lol/players/Raven/RU1/history?platform=ru');self.assertEqual(fake.await_count,3)
         async with self.sessions.begin() as db:
             self.assertEqual(await db.scalar(text("SELECT jsonb_array_length(matches) FROM player_match_history")),2)
 
