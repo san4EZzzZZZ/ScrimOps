@@ -275,6 +275,19 @@ async def answer(invite_id: str, body: AnswerInput, db: DB, user: Writer):
     return await invite_json(db, item)
 
 
+@router.post("/invitations/{invite_id}/withdraw")
+async def withdraw_invitation(invite_id:str,db:DB,user:Writer):
+    item=await db.scalar(select(Invitation).where(Invitation.id==invite_id).with_for_update())
+    if item is None:raise HTTPException(404,"Приглашение не найдено")
+    team=await require_role(db,item.team_id,user,{"captain","manager"},lock=True)
+    if item.status=="withdrawn":return await invite_json(db,item)
+    if item.status!="pending" or item.expires_at<=now():raise HTTPException(409,"Приглашение больше не действует")
+    item.status="withdrawn"
+    alert(db,item.user_id,f"{team.name}: приглашение отозвано","#invitations")
+    await db.commit()
+    return await invite_json(db,item)
+
+
 @router.get("/notifications")
 async def notifications(db: DB, user: Reader):
     rows = (await db.scalars(select(Notification).where(Notification.user_id == user.id)
@@ -334,6 +347,19 @@ async def applications(db: DB,user: Reader):
         (Application.user_id==user.id)|(Application.team_id.in_(recruiter_teams(user))))
     rows=(await db.scalars(stmt.order_by(Application.created_at.desc()).limit(100))).all()
     return [await application_json(db,item) for item in rows]
+
+
+@router.post("/applications/{application_id}/withdraw")
+async def withdraw_application(application_id:str,db:DB,user:Writer):
+    item=await db.scalar(select(Application).where(Application.id==application_id).with_for_update())
+    if item is None or item.user_id!=user.id:raise HTTPException(404,"Заявка не найдена")
+    if item.status=="withdrawn":return await application_json(db,item)
+    if item.status!="pending" or item.expires_at<=now():raise HTTPException(409,"Заявка больше не действует")
+    team=await get_team(db,item.team_id)
+    item.status="withdrawn"
+    alert(db,team.captain_id,f"{user.display_name}: заявка отозвана","#applications")
+    await db.commit()
+    return await application_json(db,item)
 
 
 @router.post("/applications/{application_id}/answer")

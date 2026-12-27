@@ -382,6 +382,27 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         await cap.patch(root+f"/members/{mu['id']}/role",json={"role":"member"})
         self.assertEqual((await manager.post(root+"/invitations",json={"user_id":ou["id"],"position":"JUNGLE"})).status_code,403)
 
+    async def test_withdraw_invitation_and_application_cannot_be_accepted(self):
+        a,ua=await self.client("WithdrawCaptain")
+        b,ub=await self.client("WithdrawPlayer")
+        other,uo=await self.client("WithdrawOther")
+        team=await self.team(a,"Withdraw Team")
+        inv=(await a.post('/api/v1/teams/'+team['id']+'/invitations',json={'user_id':ub['id'],'position':'MIDDLE'})).json()
+        path='/api/v1/invitations/'+inv['id']+'/withdraw'
+        self.assertEqual((await b.post(path)).status_code,403)
+        self.assertEqual((await a.post(path)).json()['status'],'withdrawn')
+        self.assertEqual((await a.post(path)).json()['status'],'withdrawn')
+        self.assertEqual((await b.post('/api/v1/invitations/'+inv['id']+'/answer',json={'accept':True})).status_code,409)
+        res=await b.post('/api/v1/teams/'+team['id']+'/applications',json={'position':'MIDDLE','note':'hi'})
+        self.assertEqual(res.status_code,201,res.text)
+        item=res.json();path='/api/v1/applications/'+item['id']+'/withdraw'
+        self.assertEqual((await other.post(path)).status_code,404)
+        self.assertEqual((await a.post(path)).status_code,404)
+        self.assertEqual((await b.post(path)).json()['status'],'withdrawn')
+        self.assertEqual((await a.post('/api/v1/applications/'+item['id']+'/answer',json={'accept':True})).status_code,409)
+        self.assertEqual((await b.get('/api/v1/applications')).json()[0]['status'],'withdrawn')
+        self.assertEqual((await a.get('/api/v1/teams/'+team['id'])).json()['roster'][0]['user']['id'],ua['id'])
+
     async def test_catalog_filters_and_captain_recruitment_settings(self):
         a,ua=await self.client("CatalogCaptain")
         b,ub=await self.client("CatalogPlayer")

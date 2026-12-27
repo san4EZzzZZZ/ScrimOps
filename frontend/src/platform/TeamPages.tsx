@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
-import { api, useData, POSITIONS, TEAM_ROLES, canRecruit, type Account, type Team, type Listing, type Invitation, type Position } from './api';
+import { api, useData, POSITIONS, TEAM_ROLES, canRecruit, type Account, type Team, type Listing, type Invitation, type Position, dateLabel } from './api';
 import { Hero, Tabs, Empty, Field, ServerSelect, PositionSelect, TeamSelect, Message, FormActions, DataRows, Status, useAction, formData, str } from './components';
 import s from './platform.module.css';
+import * as Dialog from 'radix-ui/dialog';
 
 const catalogTabs=[{id:'players',title:'Игроки'},{id:'teams',title:'Команды'}];
 const role=(p:Position)=>POSITIONS[p]||p;
@@ -84,24 +85,40 @@ export function MyTeamsPage({user}:{user:Account}) {
     <section className={s.section}><a className={s.link} href="#players">Найти игроков для свободных позиций →</a></section>
   </>;
 }
+type Confirmation={title:string;description:string;submit:string;run:()=>Promise<void>};
+function ConfirmAction({value,busy,close}:{value:Confirmation|null;busy:boolean;close:()=>void}) {
+  return <Dialog.Root open={Boolean(value)} onOpenChange={v=>{if(!v&&!busy)close()}}><Dialog.Portal><Dialog.Overlay className={s.confirmOverlay}/><Dialog.Content className={s.confirmDialog}><Dialog.Title>{value?.title}</Dialog.Title><Dialog.Description>{value?.description}</Dialog.Description><div className={s.actions}><button type="button" className={s.secondary} disabled={busy} onClick={close}>Назад</button><button type="button" className={s.danger} disabled={busy} onClick={async()=>{if(value){await value.run();close()}}}>{busy?'Обрабатываем…':value?.submit}</button></div></Dialog.Content></Dialog.Portal></Dialog.Root>;
+}
+function ItemStatusFilter({value,change}:{value:string;change:(v:string)=>void}){return <label className={s.field}>Статус<select value={value} onChange={e=>change(e.target.value)}><option value="">Все статусы</option><option value="pending">Ожидает ответа</option><option value="accepted">Принято</option><option value="declined">Отклонено</option><option value="withdrawn">Отозвано</option><option value="expired">Истёк срок</option></select></label>}
 export function InvitationsPage({user}:{user:Account}) {
-  const inv=useData<Invitation[]>('/invitations',[],10000);const a=useAction();const [mode,setMode]=useState<'all'|'incoming'|'sent'>('all');
-  async function answer(id:string,accept:boolean){if(await a.run(()=>api('/invitations/'+id+'/answer',{method:'POST',csrf:user.csrf,body:{accept}}),accept?'Ты в команде':'Приглашение отклонено'))inv.refresh()}
-  const rows=inv.data.filter(i=>mode==='all'||(mode==='incoming'?i.user.id===user.id:i.user.id!==user.id));
+  const inv=useData<Invitation[]>('/invitations',[],10000);const a=useAction();const [mode,setMode]=useState<'all'|'incoming'|'sent'>('all'),[status,setStatus]=useState(''),[selected,setSelected]=useState(''),[confirm,setConfirm]=useState<Confirmation|null>(null);
+  async function answer(id:string,accept:boolean){await a.run(()=>api('/invitations/'+id+'/answer',{method:'POST',csrf:user.csrf,body:{accept}}),accept?'Ты в команде':'Приглашение отклонено');inv.refresh()}
+  async function withdraw(id:string){await a.run(()=>api('/invitations/'+id+'/withdraw',{method:'POST',csrf:user.csrf}),'Приглашение отозвано');inv.refresh()}
+  const rows=inv.data.filter(i=>(mode==='all'||(mode==='incoming'?i.user.id===user.id:i.user.id!==user.id))&&(!status||i.status===status));const opened=inv.data.find(i=>i.id===selected);
+  const decline=(i:Invitation)=>setConfirm({title:'Отклонить приглашение?',description:`Приглашение в ${i.team_name} на позицию ${role(i.position)} больше не будет доступно для принятия.`,submit:'Отклонить',run:()=>answer(i.id,false)});
+  const revoke=(i:Invitation)=>setConfirm({title:'Отозвать приглашение?',description:`${i.user.handle} больше не сможет принять приглашение в ${i.team_name}.`,submit:'Отозвать приглашение',run:()=>withdraw(i.id)});
   return <><Hero crumb="Команды / События" title="Приглашения" description="Принимай приглашения в состав и следи за ответами."/><Tabs active="invitations" items={[{id:'teams',title:'Каталог'},{id:'my-teams',title:'Мои команды'},{id:'invitations',title:'Приглашения'},{id:'applications',title:'Заявки'}]}/>
-    <div className={s.filterTabs}>{([['all','Все'],['incoming','Входящие'],['sent','Отправленные']] as const).map(([id,label])=><button className={mode===id?s.btn:s.secondary} key={id} onClick={()=>setMode(id)}>{label}</button>)}</div>
+    <div className={s.itemToolbar}><div className={s.filterTabs}>{([['all','Все'],['incoming','Входящие'],['sent','Отправленные']] as const).map(([id,label])=><button className={mode===id?s.btn:s.secondary} key={id} onClick={()=>{setMode(id);setSelected('')}}>{label}</button>)}</div><ItemStatusFilter value={status} change={v=>{setStatus(v);setSelected('')}}/></div>
     <Message error={inv.error||a.error} success={a.success}/>
-    {inv.loading?<Empty>Загрузка…</Empty>:<DataRows nameColumn="Команда" columns={['Игрок','Позиция','Статус']} rows={rows.map(i=>({id:i.id,name:i.team_name,values:[i.user.handle,role(i.position),<Status value={i.status}/>],action:i.status==='pending'&&i.user.id===user.id?<div className={s.actions}><button className={s.btn} disabled={a.busy} onClick={()=>answer(i.id,true)}>Принять</button><button className={s.secondary} disabled={a.busy} onClick={()=>answer(i.id,false)}>Отклонить</button></div>:undefined}))} empty="Приглашений пока нет."/>}
+    {inv.loading?<Empty>Загрузка…</Empty>:<DataRows nameColumn="Команда" columns={['Игрок','Позиция','Действует до','Статус']} rows={rows.map(i=>({id:i.id,name:i.team_name,values:[i.user.handle,role(i.position),dateLabel(i.expires_at),<Status value={i.status}/>],action:<div className={s.actions}><button className={s.secondary} onClick={()=>setSelected(i.id)}>Открыть</button>{i.status==='pending'&&(i.user.id===user.id?<><button className={s.btn} disabled={a.busy} onClick={()=>answer(i.id,true)}>Принять</button><button className={s.secondary} disabled={a.busy} onClick={()=>decline(i)}>Отклонить</button></>:<button className={s.secondary} disabled={a.busy} onClick={()=>revoke(i)}>Отозвать</button>)}</div>}))} empty={inv.data.length?'Нет приглашений по выбранным фильтрам.':'Приглашений пока нет.'}/>}
+    {opened&&<section className={s.panel+' '+s.section}><div className={s.formTitle}><h2>Приглашение в {opened.team_name}</h2><button className={s.secondary} onClick={()=>setSelected('')}>Закрыть</button></div><Status value={opened.status}/><dl className={s.meta}><div><dt>Игрок</dt><dd>{opened.user.handle}</dd></div><div><dt>Позиция</dt><dd>{role(opened.position)}</dd></div><div><dt>Срок действия</dt><dd>{dateLabel(opened.expires_at)}</dd></div></dl>{opened.status!=='pending'&&<p className={s.note}>Решение зафиксировано, повторно отвечать не нужно.</p>}</section>}
+    <ConfirmAction value={confirm} busy={a.busy} close={()=>setConfirm(null)}/>
   </>;
 }
 
 type Application = Invitation & {note:string};
 export function ApplicationsPage({user}:{user:Account}) {
-  const apps=useData<Application[]>('/applications',[],10000);
-  const a=useAction();
-  async function answer(id:string,accept:boolean){if(await a.run(()=>api('/applications/'+id+'/answer',{method:'POST',csrf:user.csrf,body:{accept}}),accept?'Заявка принята':'Заявка отклонена'))apps.refresh()}
+  const apps=useData<Application[]>('/applications',[],10000);const [mode,setMode]=useState<'all'|'mine'|'incoming'>('all'),[status,setStatus]=useState(''),[selected,setSelected]=useState(''),[confirm,setConfirm]=useState<Confirmation|null>(null);const a=useAction();
+  async function answer(id:string,accept:boolean){await a.run(()=>api('/applications/'+id+'/answer',{method:'POST',csrf:user.csrf,body:{accept}}),accept?'Заявка принята':'Заявка отклонена');apps.refresh()}
+  async function withdraw(id:string){await a.run(()=>api('/applications/'+id+'/withdraw',{method:'POST',csrf:user.csrf}),'Заявка отозвана');apps.refresh()}
+  const entries=apps.data.filter(i=>(mode==='all'||(mode==='mine'?i.user.id===user.id:i.user.id!==user.id))&&(!status||i.status===status));const opened=apps.data.find(i=>i.id===selected);
+  const decline=(i:Application)=>setConfirm({title:`Отклонить заявку ${i.user.handle}?`,description:`Игрок получит отказ от ${i.team_name}.`,submit:'Отклонить заявку',run:()=>answer(i.id,false)});
+  const revoke=(i:Application)=>setConfirm({title:'Отозвать заявку?',description:`Капитан ${i.team_name} больше не сможет принять эту заявку.`,submit:'Отозвать заявку',run:()=>withdraw(i.id)});
   return <><Hero crumb="Команды / Заявки" title="Заявки в команду" description="Заявки игроков и решения капитанов."/><Tabs active="applications" items={[{id:'teams',title:'Каталог'},{id:'my-teams',title:'Мои команды'},{id:'invitations',title:'Приглашения'},{id:'applications',title:'Заявки'}]}/>
+    <div className={s.itemToolbar}><div className={s.filterTabs}>{([['all','Все'],['mine','Мои заявки'],['incoming','Входящие']] as const).map(([id,label])=><button className={mode===id?s.btn:s.secondary} key={id} onClick={()=>{setMode(id);setSelected('')}}>{label}</button>)}</div><ItemStatusFilter value={status} change={v=>{setStatus(v);setSelected('')}}/></div>
     <Message error={apps.error||a.error} success={a.success}/>
-    {apps.loading?<Empty>Загружаем заявки…</Empty>:<DataRows nameColumn="Команда" columns={['Игрок','Позиция','Сообщение','Статус']} empty="Пока нет заявок." rows={apps.data.map(i=>({id:i.id,name:i.team_name,values:[i.user.handle,role(i.position),i.note||'—',<Status value={i.status}/>],action:i.status==='pending'&&i.user.id!==user.id?<div className={s.actions}><button className={s.btn} disabled={a.busy} onClick={()=>answer(i.id,true)}>Принять</button><button className={s.secondary} disabled={a.busy} onClick={()=>answer(i.id,false)}>Отклонить</button></div>:undefined}))}/>}
+    {apps.loading?<Empty>Загружаем заявки…</Empty>:<DataRows nameColumn="Команда" columns={['Игрок','Позиция','Сообщение','Действует до','Статус']} empty={apps.data.length?'Нет заявок по выбранным фильтрам.':'Пока нет заявок.'} rows={entries.map(i=>({id:i.id,name:i.team_name,values:[i.user.handle,role(i.position),i.note||'—',dateLabel(i.expires_at),<Status value={i.status}/>],action:<div className={s.actions}><button className={s.secondary} onClick={()=>setSelected(i.id)}>Открыть</button>{i.status==='pending'&&(i.user.id!==user.id?<><button className={s.btn} disabled={a.busy} onClick={()=>answer(i.id,true)}>Принять</button><button className={s.secondary} disabled={a.busy} onClick={()=>decline(i)}>Отклонить</button></>:<button className={s.secondary} disabled={a.busy} onClick={()=>revoke(i)}>Отозвать</button>)}</div>}))}/>}
+    {opened&&<section className={s.panel+' '+s.section}><div className={s.formTitle}><h2>Заявка · {opened.user.handle}</h2><button className={s.secondary} onClick={()=>setSelected('')}>Закрыть</button></div><Status value={opened.status}/><dl className={s.meta}><div><dt>Команда</dt><dd>{opened.team_name}</dd></div><div><dt>Позиция</dt><dd>{role(opened.position)}</dd></div><div><dt>Срок действия</dt><dd>{dateLabel(opened.expires_at)}</dd></div></dl><p className={s.note}>{opened.note||'Игрок не оставил сообщение.'}</p></section>}
+    <ConfirmAction value={confirm} busy={a.busy} close={()=>setConfirm(null)}/>
   </>;
 }
