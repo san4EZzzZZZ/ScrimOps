@@ -212,3 +212,6 @@
 @media(max-width:600px){ .itemToolbar { display:grid; }.itemToolbar .field { min-width:0; }.confirmDialog { padding:18px; } }
 
 .teamSwitcher { max-width:380px;margin:20px 0; }.historyTabs { display:flex;flex-wrap:wrap;gap:12px;margin:18px 0; }.historyTabs button { min-height:40px; }.teamHistorySummary { display:flex;flex-wrap:wrap;gap:12px;margin-bottom:16px; }
+
+.status[data-status=open] { color:#68e8ba;background:#1c3a31; }.status[data-status=consumed] { color:#b7c9ff;background:#283752; }.status[data-status=blocked] { color:#f2c27a;background:#493b29; }
+@media(max-width:600px){ .mobileRows .rowActions > .actions > .btn,.mobileRows .rowActions > .actions > .secondary,.mobileRows .rowActions > .actions > .danger { flex:1 1 43%;padding:10px 8px; } }

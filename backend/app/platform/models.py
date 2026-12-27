@@ -113,6 +113,20 @@ class Scrim(Base):
     created_at: Mapped[int] = mapped_column(default=now)
 
 
+class ScrimSlot(Base):
+    __tablename__="scrim_availability_slots"
+    __table_args__=(CheckConstraint("best_of IN (1,3,5)",name="ck_slot_best_of"),CheckConstraint("duration_minutes BETWEEN 30 AND 480",name="ck_slot_duration"))
+    id: Mapped[str]=mapped_column(String(36),primary_key=True,default=uid)
+    team_id: Mapped[str]=mapped_column(ForeignKey("scrim_teams.id"),index=True)
+    created_by: Mapped[str]=mapped_column(ForeignKey("scrim_users.id"))
+    starts_at: Mapped[int]=mapped_column(index=True)
+    duration_minutes: Mapped[int]
+    best_of: Mapped[int]
+    status: Mapped[str]=mapped_column(String(16),default="open",index=True)
+    scrim_id: Mapped[str|None]=mapped_column(ForeignKey("scrim_series.id"),nullable=True,unique=True)
+    created_at: Mapped[int]=mapped_column(default=now)
+
+
 class Proposal(Base):
     __tablename__ = "scrim_proposals"
     scrim_id: Mapped[str] = mapped_column(ForeignKey("scrim_series.id"), primary_key=True)

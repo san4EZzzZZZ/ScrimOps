@@ -3,12 +3,12 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Literal
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, or_, and_
 from .auth import DB, Reader, Writer
-from .models import Scrim, Proposal, Report, Team, Membership, User, ScrimShift, ScrimResolution, now
-from .teams import get_team, captain, require_role, team_role, alert
+from .models import Scrim, Proposal, Report, Team, Membership, User, ScrimShift, ScrimResolution, ScrimSlot, now
+from .teams import get_team, captain, require_role, team_role, alert, Platform
 
 router = APIRouter(prefix="/api/v1/scrims", tags=["Скримы"])
 
@@ -156,6 +156,72 @@ async def propose(body: CreateScrim, db: DB, user: Writer):
     await send_alert(db, b.id, f"{a.name} предлагает скрим")
     await db.commit()
     return await render(db,s)
+
+
+class SlotInput(Schedule):
+    team_id:str
+    best_of:Literal[1,3,5]
+
+class SlotOffer(BaseModel):
+    team_id:str
+
+
+def slot_json(slot:ScrimSlot,team:Team,blocked:bool=False):
+    state="expired" if slot.status=="open" and slot.starts_at<=now() else "blocked" if slot.status=="open" and blocked else slot.status
+    return {"id":slot.id,"team_id":team.id,"team_name":team.name,"platform":team.platform,"starts_at":slot.starts_at,"duration_minutes":slot.duration_minutes,"best_of":slot.best_of,"status":state,"scrim_id":slot.scrim_id}
+
+@router.get("/slots")
+async def slots(db:DB,user:Reader,mine:bool=False,platform:Platform|None=None,best_of:int|None=Query(None,ge=1,le=5),from_time:int|None=Query(None,ge=0),to_time:int|None=Query(None,ge=0),limit:int=Query(50,ge=1,le=100),offset:int=Query(0,ge=0,le=5000)):
+    if best_of is not None and best_of not in (1,3,5):raise HTTPException(422,"Неподдерживаемый формат")
+    if from_time is not None and to_time is not None and from_time>=to_time:raise HTTPException(422,"Проверьте диапазон дат")
+    conflict=select(Scrim.id).where(Scrim.status.in_(["confirmed","reported"]),or_(Scrim.team_a_id==ScrimSlot.team_id,Scrim.team_b_id==ScrimSlot.team_id),Scrim.starts_at<ScrimSlot.starts_at+ScrimSlot.duration_minutes*60,Scrim.starts_at+Scrim.duration_minutes*60>ScrimSlot.starts_at).exists()
+    stmt=select(ScrimSlot,Team,conflict.label("blocked")).join(Team,Team.id==ScrimSlot.team_id)
+    if mine:stmt=stmt.where(ScrimSlot.team_id.in_(select(Membership.team_id).where(Membership.user_id==user.id)))
+    else:stmt=stmt.where(ScrimSlot.status=="open",ScrimSlot.starts_at>now(),~conflict)
+    if platform:stmt=stmt.where(Team.platform==platform)
+    if best_of:stmt=stmt.where(ScrimSlot.best_of==best_of)
+    if from_time is not None:stmt=stmt.where(ScrimSlot.starts_at>=from_time)
+    if to_time is not None:stmt=stmt.where(ScrimSlot.starts_at<to_time)
+    rows=(await db.execute(stmt.order_by(ScrimSlot.starts_at,ScrimSlot.id).offset(offset).limit(limit))).all()
+    return [slot_json(s,t,blocked) for s,t,blocked in rows]
+
+@router.post("/slots",status_code=201)
+async def publish_slot(body:SlotInput,db:DB,user:Writer):
+    team=await require_role(db,body.team_id,user,{"captain","manager"},lock=True)
+    start=validated_time(body);end=start+body.duration_minutes*60
+    if start>now()+90*86400:raise HTTPException(422,"Можно опубликовать время не более чем на 90 дней вперёд")
+    existing=await db.scalar(select(ScrimSlot.id).where(ScrimSlot.team_id==team.id,ScrimSlot.status=="open",ScrimSlot.starts_at>now(),ScrimSlot.starts_at<end,ScrimSlot.starts_at+ScrimSlot.duration_minutes*60>start).limit(1))
+    booked=await db.scalar(select(Scrim.id).where(Scrim.status.in_(["confirmed","reported"]),or_(Scrim.team_a_id==team.id,Scrim.team_b_id==team.id),Scrim.starts_at<end,Scrim.starts_at+Scrim.duration_minutes*60>start).limit(1))
+    if existing or booked:raise HTTPException(409,"У команды есть встреча или открытое время в этом интервале")
+    slot=ScrimSlot(team_id=team.id,created_by=user.id,starts_at=start,duration_minutes=body.duration_minutes,best_of=body.best_of)
+    db.add(slot);await db.commit();return slot_json(slot,team)
+
+async def lock_slot(db:DB,slot_id:str):
+    slot=await db.scalar(select(ScrimSlot).where(ScrimSlot.id==slot_id).with_for_update())
+    if not slot:raise HTTPException(404,"Свободное время не найдено")
+    return slot
+
+@router.post("/slots/{slot_id}/withdraw")
+async def withdraw_slot(slot_id:str,db:DB,user:Writer):
+    slot=await lock_slot(db,slot_id);team=await require_role(db,slot.team_id,user,{"captain","manager"})
+    if slot.status=="withdrawn":return slot_json(slot,team)
+    if slot.status!="open" or slot.starts_at<=now():raise HTTPException(409,"Это время уже недоступно")
+    slot.status="withdrawn";await db.commit();return slot_json(slot,team)
+
+@router.post("/slots/{slot_id}/offer",status_code=201)
+async def offer_slot(slot_id:str,body:SlotOffer,db:DB,user:Writer):
+    slot=await lock_slot(db,slot_id)
+    if slot.status!="open" or slot.starts_at<=now():raise HTTPException(409,"Это время уже недоступно. Обновите список.")
+    a=await require_role(db,body.team_id,user,{"captain","manager"});b=await get_team(db,slot.team_id)
+    if a.id==b.id or a.captain_id==b.captain_id or await team_role(db,b,user) in ("captain","manager"):
+        raise HTTPException(403,"Нельзя предложить встречу собственной команде или управлять обеими сторонами")
+    if a.platform!=b.platform:raise HTTPException(422,"Команды должны быть на одном сервере")
+    s=Scrim(team_a_id=a.id,team_b_id=b.id,best_of=slot.best_of,starts_at=slot.starts_at,duration_minutes=slot.duration_minutes,proposed_by=a.id)
+    db.add(s);await db.flush();await check_booking(db,s)
+    db.add(Proposal(scrim_id=s.id,version=1,team_id=a.id,starts_at=s.starts_at,duration_minutes=s.duration_minutes))
+    slot.status="consumed";slot.scrim_id=s.id
+    await send_alert(db,b.id,f"{a.name} предлагает скрим на опубликованное время")
+    await db.commit();return await render(db,s)
 
 
 @router.post("/{scrim_id}/reply")

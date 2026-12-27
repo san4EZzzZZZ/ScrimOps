@@ -92,8 +92,8 @@ export function MyTeamsPage({user}:{user:Account}) {
     <section className={s.section}><a className={s.link} href="#players">Найти игроков для свободных позиций →</a></section>
   </>;
 }
-type Confirmation={title:string;description:string;submit:string;run:()=>Promise<void>};
-function ConfirmAction({value,busy,close}:{value:Confirmation|null;busy:boolean;close:()=>void}) {
+export type Confirmation={title:string;description:string;submit:string;run:()=>Promise<void>};
+export function ConfirmAction({value,busy,close}:{value:Confirmation|null;busy:boolean;close:()=>void}) {
   return <Dialog.Root open={Boolean(value)} onOpenChange={v=>{if(!v&&!busy)close()}}><Dialog.Portal><Dialog.Overlay className={s.confirmOverlay}/><Dialog.Content className={s.confirmDialog}><Dialog.Title>{value?.title}</Dialog.Title><Dialog.Description>{value?.description}</Dialog.Description><div className={s.actions}><button type="button" className={s.secondary} disabled={busy} onClick={close}>Назад</button><button type="button" className={s.danger} disabled={busy} onClick={async()=>{if(value){await value.run();close()}}}>{busy?'Обрабатываем…':value?.submit}</button></div></Dialog.Content></Dialog.Portal></Dialog.Root>;
 }
 function ItemStatusFilter({value,change}:{value:string;change:(v:string)=>void}){return <label className={s.field}>Статус<select value={value} onChange={e=>change(e.target.value)}><option value="">Все статусы</option><option value="pending">Ожидает ответа</option><option value="accepted">Принято</option><option value="declined">Отклонено</option><option value="withdrawn">Отозвано</option><option value="expired">Истёк срок</option></select></label>}

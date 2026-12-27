@@ -382,6 +382,39 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         await cap.patch(root+f"/members/{mu['id']}/role",json={"role":"member"})
         self.assertEqual((await manager.post(root+"/invitations",json={"user_id":ou["id"],"position":"JUNGLE"})).status_code,403)
 
+    async def test_scrim_availability_slot_single_offer_and_permissions(self):
+        a,ua=await self.client("SlotOwner")
+        b,ub=await self.client("SlotGuest")
+        c,uc=await self.client("SlotOther")
+        ta=await self.team(a,"Slot Owner");tb=await self.team(b,"Slot Guest");tc=await self.team(c,"Slot Other")
+        body={"team_id":ta['id'],"starts_at":self.future,"duration_minutes":90,"best_of":3}
+        p=await a.post('/api/v1/scrims/slots',json=body);self.assertEqual(p.status_code,201,p.text);slot=p.json()
+        self.assertEqual((await b.post('/api/v1/scrims/slots',json=body)).status_code,403)
+        self.assertEqual((await a.post('/api/v1/scrims/slots',json=body)).status_code,409)
+        public=await b.get('/api/v1/scrims/slots',params={'platform':'ru','best_of':3});self.assertEqual(public.status_code,200,public.text);self.assertEqual([x['id'] for x in public.json()],[slot['id']])
+        self.assertEqual((await b.get('/api/v1/scrims/slots?mine=true')).json(),[])
+        path='/api/v1/scrims/slots/'+slot['id']
+        self.assertEqual((await b.post(path+'/withdraw')).status_code,403)
+        self.assertEqual((await a.post(path+'/offer',json={'team_id':ta['id']})).status_code,403)
+        if self.admin:
+            offers=await asyncio.gather(b.post(path+'/offer',json={'team_id':tb['id']}),c.post(path+'/offer',json={'team_id':tc['id']}))
+        else:offers=[await b.post(path+'/offer',json={'team_id':tb['id']}),await c.post(path+'/offer',json={'team_id':tc['id']})]
+        self.assertEqual(sorted(r.status_code for r in offers),[201,409]);scrim=next(r.json() for r in offers if r.status_code==201)
+        self.assertEqual((await b.get('/api/v1/scrims/slots')).json(),[])
+        own=(await a.get('/api/v1/scrims/slots?mine=true')).json();self.assertEqual(own[0]['status'],'consumed');self.assertEqual(own[0]['scrim_id'],scrim['id'])
+        accept=await a.post('/api/v1/scrims/'+scrim['id']+'/reply',json={'team_id':ta['id'],'expected_version':1,'action':'accept'});self.assertEqual(accept.status_code,200,accept.text)
+        later=(datetime.now(timezone.utc)+timedelta(days=3)).isoformat()
+        second=await a.post('/api/v1/scrims/slots',json={**body,'starts_at':later});self.assertEqual(second.status_code,201,second.text)
+        path2='/api/v1/scrims/slots/'+second.json()['id'];self.assertEqual((await a.post(path2+'/withdraw')).json()['status'],'withdrawn')
+        self.assertEqual((await b.post(path2+'/offer',json={'team_id':tb['id']})).status_code,409)
+        later2=(datetime.now(timezone.utc)+timedelta(days=5)).isoformat()
+        slot3=(await a.post('/api/v1/scrims/slots',json={**body,'starts_at':later2})).json()
+        s3=(await b.post('/api/v1/scrims',json={'team_id':tb['id'],'opponent_id':ta['id'],'starts_at':later2,'duration_minutes':90,'best_of':3})).json()
+        self.assertEqual((await a.post('/api/v1/scrims/'+s3['id']+'/reply',json={'team_id':ta['id'],'expected_version':1,'action':'accept'})).status_code,200)
+        public=(await c.get('/api/v1/scrims/slots')).json();self.assertNotIn(slot3['id'],[x['id'] for x in public])
+        own=(await a.get('/api/v1/scrims/slots?mine=true')).json();self.assertEqual(next(x for x in own if x['id']==slot3['id'])['status'],'blocked')
+
+
     async def test_withdraw_invitation_and_application_cannot_be_accepted(self):
         a,ua=await self.client("WithdrawCaptain")
         b,ub=await self.client("WithdrawPlayer")

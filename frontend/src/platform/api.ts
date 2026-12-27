@@ -79,7 +79,7 @@ export function useData<T>(path:string|null, initial:T, pollMs=0) {
 export const POSITIONS:Record<Position,string>={TOP:'Топ',JUNGLE:'Лес',MIDDLE:'Мид',BOTTOM:'Керри',UTILITY:'Поддержка'};
 export const SERVERS=['ru','euw','eune','tr','na','br','lan','las','kr','jp','oce','sg','ph','tw','th','vn'];
 export const dateLabel=(epoch:number)=>new Date(epoch*1000).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
-export const STATUS:Record<string,string>={pending:'Ожидает ответа',confirmed:'Подтверждён',reported:'Ожидает счёта',matched:'Счёт согласован',waiting:'Отчётов нет',completed:'Завершён',disputed:'Спор',declined:'Отклонён',cancelled:'Отменён',accepted:'Принято',admitted:'Допущена',rejected:'Отклонена',withdrawn:'Отозвана',expired:'Истёк срок',registration:'Идёт набор',active:'Идут матчи'};
+export const STATUS:Record<string,string>={pending:'Ожидает ответа',confirmed:'Подтверждён',reported:'Ожидает счёта',matched:'Счёт согласован',waiting:'Отчётов нет',completed:'Завершён',disputed:'Спор',declined:'Отклонён',cancelled:'Отменён',accepted:'Принято',admitted:'Допущена',rejected:'Отклонена',withdrawn:'Отозвана',expired:'Истёк срок',open:'Свободно',blocked:'Интервал занят',consumed:'Предложение получено',registration:'Идёт набор',active:'Идут матчи'};
 
 export const TEAM_ROLES:Record<string,string>={captain:'Капитан',member:'Игрок',manager:'Менеджер',coach:'Тренер'};
 export function teamRole(team:Team,userId?:string):string|undefined {

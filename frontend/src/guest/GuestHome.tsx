@@ -41,7 +41,7 @@ function MobileMenu({ accountName }: { accountName?: string }) {
             <Dialog.Close asChild><a href="#profile">Поиск игрока <span>Riot ID</span></a></Dialog.Close>
             <Dialog.Close asChild><a href="#players">Игроки <span>Анкеты</span></a></Dialog.Close>
             <Dialog.Close asChild><a href="#teams">Команды <span>Составы</span></a></Dialog.Close>
-            <Dialog.Close asChild><a href="#scrims">Скримы <span>Тренировки</span></a></Dialog.Close>
+            <Dialog.Close asChild><a href="#scrim-search">Скримы <span>Тренировки</span></a></Dialog.Close>
             <Dialog.Close asChild><a href="#tournaments">Турниры <span>Сетки</span></a></Dialog.Close>
             <Dialog.Close asChild><a href="#tiers">Рейтинги <span>Тир-лист чемпионов</span></a></Dialog.Close>
             <Dialog.Close asChild><a href="#builds">Сборки <span>Наборы предметов</span></a></Dialog.Close>
@@ -90,7 +90,7 @@ export function AppHeader({ accountName, active }: { accountName?: string; activ
       <nav className={styles.navigation} aria-label="Основная навигация">
         <a href="#players" aria-current={active === 'players' ? 'page' : undefined}>Игроки</a>
         <a href="#teams" aria-current={active === 'teams' ? 'page' : undefined}>Команды</a>
-        <a href="#scrims" aria-current={active === 'scrims' ? 'page' : undefined}>Скримы</a>
+        <a href="#scrim-search" aria-current={active === 'scrims'||active==='scrim-search' ? 'page' : undefined}>Скримы</a>
         <a href="#tournaments" aria-current={active === 'tournaments' ? 'page' : undefined}>Турниры</a>
         <a href="#tiers" aria-current={active === 'tiers' ? 'page' : undefined}>Рейтинги</a>
         <MoreNav accountName={accountName} active={active}/>
