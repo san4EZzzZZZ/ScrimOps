@@ -64,6 +64,9 @@ class Team(Base):
     name: Mapped[str] = mapped_column(String(40))
     platform: Mapped[str] = mapped_column(String(8), index=True)
     description: Mapped[str] = mapped_column(Text, default="")
+    rank_requirement: Mapped[str] = mapped_column(String(32),default="",server_default="")
+    availability: Mapped[str] = mapped_column(String(120),default="",server_default="")
+    recruiting: Mapped[bool] = mapped_column(Boolean,default=True,server_default=true())
     captain_id: Mapped[str] = mapped_column(ForeignKey("scrim_users.id"), index=True)
     created_at: Mapped[int] = mapped_column(default=now)
 

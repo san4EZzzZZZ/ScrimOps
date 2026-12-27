@@ -382,6 +382,28 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         await cap.patch(root+f"/members/{mu['id']}/role",json={"role":"member"})
         self.assertEqual((await manager.post(root+"/invitations",json={"user_id":ou["id"],"position":"JUNGLE"})).status_code,403)
 
+    async def test_catalog_filters_and_captain_recruitment_settings(self):
+        a,ua=await self.client("CatalogCaptain")
+        b,ub=await self.client("CatalogPlayer")
+        data={"platform":"ru","position":"MIDDLE","rank":"Diamond","availability":"Evenings","riot_id":"Catalog#TEST","description":"description","published":True}
+        self.assertEqual((await b.put('/api/v1/listings/me',json=data)).status_code,200)
+        q=await a.get('/api/v1/listings',params={"search":"catalogplayer","rank":"diamond","availability":"evenings"})
+        self.assertEqual([x['id'] for x in q.json()],[ub['id']])
+        await b.put('/api/v1/listings/me',json={**data,"published":False})
+        self.assertEqual((await a.get('/api/v1/listings',params={"search":"catalogplayer"})).json(),[])
+        team=await self.team(a,"Catalog Hawks")
+        fields={"name":"Catalog Hawks","description":"Test","rank_requirement":"Diamond","availability":"Evenings","recruiting":False}
+        self.assertEqual((await b.patch('/api/v1/teams/'+team['id'],json=fields)).status_code,403)
+        result=await a.patch('/api/v1/teams/'+team['id'],json=fields)
+        self.assertEqual(result.status_code,200,result.text);self.assertFalse(result.json()['recruiting'])
+        self.assertEqual((await b.get('/api/v1/teams',params={"recruiting":"true","search":"Catalog Hawks"})).json(),[])
+        self.assertEqual((await b.post('/api/v1/teams/'+team['id']+'/applications',json={"position":"MIDDLE","note":"hi"})).status_code,409)
+        self.assertEqual((await a.patch('/api/v1/teams/'+team['id'],json={**fields,"recruiting":True})).status_code,200)
+        q=await b.get('/api/v1/teams',params={"recruiting":"true","position":"MIDDLE","rank":"diamond","availability":"evenings","search":"Catalog Hawks"})
+        self.assertEqual([t['id'] for t in q.json()],[team['id']])
+        self.assertEqual((await b.get('/api/v1/teams',params={"position":"TOP","search":"Catalog Hawks"})).json(),[])
+        self.assertEqual((await b.post('/api/v1/teams/'+team['id']+'/applications',json={"position":"MIDDLE","note":"hi"})).status_code,201)
+
     async def test_history_window_and_cap_preserve_existing_archives(self):
         if not self.admin:self.skipTest("PostgreSQL history integration")
         from app import lol

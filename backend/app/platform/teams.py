@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Literal
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from sqlalchemy.exc import IntegrityError
 from .auth import DB, Reader, Writer, user_public
 from .models import User, Listing, Team, Membership, Invitation, Notification, now
@@ -32,11 +32,12 @@ class ListingInput(BaseModel):
         return v
 
 
-class TeamInput(BaseModel):
+class TeamSettings(BaseModel):
     name: str = Field(min_length=2, max_length=40)
-    platform: Platform
-    position: Position
     description: str = Field(default="", max_length=500)
+    rank_requirement: str = Field(default="", max_length=32)
+    availability: str = Field(default="", max_length=120)
+    recruiting: bool = True
 
     @field_validator("name")
     @classmethod
@@ -45,6 +46,11 @@ class TeamInput(BaseModel):
         if len(v) < 2:
             raise ValueError("Имя команды слишком короткое")
         return v
+
+
+class TeamInput(TeamSettings):
+    platform: Platform
+    position: Position
 
 
 class InviteInput(BaseModel):
@@ -75,6 +81,7 @@ async def team_json(db: DB, team: Team) -> dict:
     taken = {r["position"] for r in roster}
     return {"id": team.id, "name": team.name, "platform": team.platform,
             "description": team.description, "captain_id": team.captain_id,
+            "rank_requirement":team.rank_requirement,"availability":team.availability,"recruiting":team.recruiting,
             "roster": roster, "open_positions": [p for p in POSITIONS if p not in taken]}
 
 
@@ -134,25 +141,37 @@ async def update_listing(body: ListingInput, db: DB, user: Writer):
 
 @router.get("/listings")
 async def listings(db: DB, platform: Platform | None = None, position: Position | None = None,
-                   limit: int = Query(50, ge=1, le=100)):
+                   limit: int = Query(50, ge=1, le=100), offset:int=Query(0,ge=0,le=5000),
+                   search:str=Query("",max_length=80),rank:str=Query("",max_length=32),availability:str=Query("",max_length=120)):
     stmt = select(Listing, User).join(User, User.id == Listing.user_id).where(Listing.published.is_(True))
     if platform:
         stmt = stmt.where(Listing.platform == platform)
     if position:
         stmt = stmt.where(Listing.position == position)
-    rows = (await db.execute(stmt.order_by(Listing.updated_at.desc()).limit(limit))).all()
+    if search.strip():
+        q=search.strip().casefold();stmt=stmt.where(or_(func.lower(User.display_name).contains(q,autoescape=True),func.lower(Listing.riot_id).contains(q,autoescape=True)))
+    if rank.strip():stmt=stmt.where(func.lower(Listing.rank).contains(rank.strip().casefold(),autoescape=True))
+    if availability.strip():stmt=stmt.where(func.lower(Listing.availability).contains(availability.strip().casefold(),autoescape=True))
+    rows = (await db.execute(stmt.order_by(Listing.updated_at.desc(),User.id).offset(offset).limit(limit))).all()
     return [listing_json(item, owner) for item, owner in rows]
 
 
 @router.get("/teams")
 async def teams(db: DB, platform: Platform | None = None, position: Position | None = None,
-                limit: int = Query(50, ge=1, le=100)):
+                limit: int = Query(50, ge=1, le=100),offset:int=Query(0,ge=0,le=5000),
+                search:str=Query("",max_length=80),rank:str=Query("",max_length=32),availability:str=Query("",max_length=120),recruiting:bool|None=None):
     stmt = select(Team)
     if platform:
         stmt = stmt.where(Team.platform == platform)
-    rows = (await db.scalars(stmt.order_by(Team.created_at.desc()).limit(limit))).all()
-    result = [await team_json(db, item) for item in rows]
-    return [item for item in result if position is None or position in item["open_positions"]]
+    if position:stmt=stmt.where(~select(Membership.user_id).where(Membership.team_id==Team.id,Membership.position==position).exists())
+    if search.strip():stmt=stmt.where(func.lower(Team.name).contains(search.strip().casefold(),autoescape=True))
+    if rank.strip():stmt=stmt.where(func.lower(Team.rank_requirement).contains(rank.strip().casefold(),autoescape=True))
+    if availability.strip():stmt=stmt.where(func.lower(Team.availability).contains(availability.strip().casefold(),autoescape=True))
+    if recruiting is not None:
+        stmt=stmt.where(Team.recruiting.is_(recruiting))
+        if recruiting:stmt=stmt.where(select(func.count()).select_from(Membership).where(Membership.team_id==Team.id).scalar_subquery()<5)
+    rows = (await db.scalars(stmt.order_by(Team.created_at.desc(),Team.id).offset(offset).limit(limit))).all()
+    return [await team_json(db,item) for item in rows]
 
 
 @router.get("/teams/me")
@@ -165,7 +184,7 @@ async def my_teams(db: DB, user: Reader):
 @router.post("/teams", status_code=201)
 async def create_team(body: TeamInput, db: DB, user: Writer):
     team = Team(name=body.name, slug=body.name.casefold(), platform=body.platform,
-                description=body.description, captain_id=user.id)
+                description=body.description,rank_requirement=body.rank_requirement,availability=body.availability,recruiting=body.recruiting,captain_id=user.id)
     db.add(team)
     try:
         await db.flush()
@@ -175,6 +194,17 @@ async def create_team(body: TeamInput, db: DB, user: Writer):
         await db.rollback()
         raise HTTPException(409, "Команда с таким названием уже существует") from None
     return await team_json(db, team)
+
+
+@router.patch("/teams/{team_id}")
+async def update_team(team_id:str,body:TeamSettings,db:DB,user:Writer):
+    team=await captain(db,team_id,user,lock=True)
+    team.slug=body.name.casefold()
+    for key,value in body.model_dump().items():setattr(team,key,value)
+    try:await db.commit()
+    except IntegrityError:
+        await db.rollback();raise HTTPException(409,"Команда с таким названием уже существует") from None
+    return await team_json(db,team)
 
 
 @router.get("/teams/{team_id}")
@@ -281,6 +311,7 @@ async def application_json(db: DB, item: Application) -> dict:
 @router.post("/teams/{team_id}/applications", status_code=201)
 async def apply_to_team(team_id: str, body: ApplicationInput, db: DB, user: Writer):
     team = await get_team(db, team_id, lock=True)
+    if not team.recruiting:raise HTTPException(409,"Команда закрыла приём заявок")
     if await db.get(Membership,(team.id,user.id)):
         raise HTTPException(409,"Вы уже в составе")
     if await db.scalar(select(Membership).where(Membership.team_id==team.id,Membership.position==body.position)):

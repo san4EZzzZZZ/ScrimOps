@@ -47,6 +47,7 @@ export function ListingPage({user}:{user:Account}) {
   const state=useData<Listing|null>('/listings/me',null);const a=useAction();
   async function save(e:FormEvent<HTMLFormElement>){const f=formData(e);const ok=await a.run(()=>api('/listings/me',{method:'PUT',csrf:user.csrf,body:{platform:str(f,'platform'),position:str(f,'position'),riot_id:str(f,'riot_id'),rank:str(f,'rank'),availability:str(f,'availability'),description:str(f,'description'),published:f.get('published')==='on'}}),'Анкета сохранена');if(ok)state.refresh()}
   return <><Hero crumb="Каталог / Моя анкета" title="Анкета игрока" description="Помоги капитанам найти тебя по позиции и серверу." action={<a className={s.secondary} href="#players">Каталог</a>}/><Message error={state.error||a.error} success={a.success}/>
+    {state.data&&<p className={s.note}><span className={s.status} data-status={state.data.published?'confirmed':'pending'}>{state.data.published?'Анкета опубликована':'Черновик · не виден в каталоге'}</span></p>}
     {state.loading?<Empty>Загружаем анкету…</Empty>:<form key={state.data?.id||'new'} className={s.panel+' '+s.formPanel+' '+s.fields} onSubmit={save}>
       <div className={s.formGrid}>
         <Field label="Сервер"><select name="platform" defaultValue={state.data?.platform||'ru'}>{['ru','euw','eune','tr','na','br','lan','las','kr','jp','oce','sg','ph','tw','th','vn'].map(v=><option key={v} value={v}>{v.toUpperCase()}</option>)}</select></Field>

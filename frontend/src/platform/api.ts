@@ -4,7 +4,7 @@ export type Account = { id: string; handle: string; email: string; csrf: string;
 export type PublicUser = { id: string; handle: string };
 export type Position = 'TOP' | 'JUNGLE' | 'MIDDLE' | 'BOTTOM' | 'UTILITY';
 export type Team = {
-  id: string; name: string; platform: string; description: string; captain_id: string;
+  id: string; name: string; platform: string; description: string; captain_id: string; rank_requirement:string; availability:string; recruiting:boolean;
   roster: { user: PublicUser; position: Position; role: string }[]; open_positions: Position[];
 };
 export type Listing = PublicUser & { platform: string; position: Position; rank: string; riot_id: string; availability: string; description: string; published: boolean };

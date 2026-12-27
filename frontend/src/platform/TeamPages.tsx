@@ -8,24 +8,29 @@ const role=(p:Position)=>POSITIONS[p]||p;
 const open=(team:Team)=>team.open_positions.map(role).join(', ')||'Состав полный';
 
 function TeamDetail({team,user,manage=false,onRefresh}:{team:Team;user?:Account|null;manage?:boolean;onRefresh?:()=>void}) {
-  const a=useAction();
+  const a=useAction();const [editing,setEditing]=useState(false);
   const joined=team.roster.some(r=>r.user.id===user?.id);
   const isCaptain=team.captain_id===user?.id;
   async function apply(e:FormEvent<HTMLFormElement>){const f=formData(e);if(!user)return;await a.run(()=>api('/teams/'+team.id+'/applications',{method:'POST',csrf:user.csrf,body:{position:str(f,'position'),note:str(f,'note')}}),'Заявка отправлена')}
   async function remove(id:string){if(!user||!window.confirm('Исключить участника из команды?'))return;if(await a.run(()=>api('/teams/'+team.id+'/members/'+id,{method:'DELETE',csrf:user.csrf}),'Участник исключён'))onRefresh?.()}
   async function assign(id:string,role:string){if(!user)return;if(await a.run(()=>api('/teams/'+team.id+'/members/'+id+'/role',{method:'PATCH',csrf:user.csrf,body:{role}}),'Роль обновлена'))onRefresh?.()}
+  async function saveSettings(e:FormEvent<HTMLFormElement>){const f=formData(e);if(!user)return;const ok=await a.run(()=>api('/teams/'+team.id,{method:'PATCH',csrf:user.csrf,body:{name:str(f,'name'),description:str(f,'description'),rank_requirement:str(f,'rank_requirement'),availability:str(f,'availability'),recruiting:f.get('recruiting')==='on'}}),'Настройки команды сохранены');if(ok){setEditing(false);onRefresh?.()}}
   async function leave(){if(!user||!window.confirm('Покинуть команду?'))return;if(await a.run(()=>api('/teams/'+team.id+'/leave',{method:'POST',csrf:user.csrf}),'Ты покинул команду'))onRefresh?.()}
-  return <section className={s.rowDetails}><h3>{team.name}</h3><p className={s.note}>{team.description||'Описание пока не добавлено.'}</p><Message error={a.error} success={a.success}/>
+  return <section className={s.rowDetails}><h3>{team.name}</h3><p className={s.note}>{team.description||'Описание пока не добавлено.'}</p><dl className={s.meta}><div><dt>Ранг для набора</dt><dd>{team.rank_requirement||'Любой'}</dd></div><div><dt>Доступность</dt><dd>{team.availability||'Не указана'}</dd></div><div><dt>Набор</dt><dd><span className={s.status} data-status={team.recruiting&&team.open_positions.length?'confirmed':'cancelled'}>{team.recruiting&&team.open_positions.length?'Открыт':'Закрыт'}</span></dd></div></dl><Message error={a.error} success={a.success}/>
+    {manage&&isCaptain&&<><button className={s.secondary} onClick={()=>setEditing(v=>!v)}>{editing?'Закрыть настройки':'Настройки команды'}</button>{editing&&<form className={s.panel+' '+s.fields+' '+s.formPanel+' '+s.section} onSubmit={saveSettings}><Field label="Название команды"><input name="name" defaultValue={team.name} minLength={2} maxLength={40} required/></Field><Field label="Описание"><textarea name="description" defaultValue={team.description} maxLength={500}/></Field><Field label="Требование к рангу"><input name="rank_requirement" defaultValue={team.rank_requirement} maxLength={32} placeholder="Например, Алмаз"/></Field><Field label="Доступность команды"><input name="availability" defaultValue={team.availability} maxLength={120} placeholder="Будни, 19:00–22:00 МСК"/></Field><label className={s.inlineCheck}><input name="recruiting" type="checkbox" defaultChecked={team.recruiting}/> Принимать новые заявки игроков</label><FormActions busy={a.busy} submit="Сохранить настройки" onCancel={()=>setEditing(false)}/></form>}</>}
     <DataRows nameColumn="Игрок" columns={['Позиция','Роль']} rows={team.roster.map(r=>({id:r.user.id,name:r.user.handle,values:[role(r.position),TEAM_ROLES[r.role]||r.role],action:manage&&isCaptain&&r.role!=='captain'?<div className={s.actions}><select className={s.control} aria-label={'Роль '+r.user.handle} value={r.role} disabled={a.busy} onChange={e=>assign(r.user.id,e.target.value)}><option value='member'>Игрок</option><option value='manager'>Менеджер</option><option value='coach'>Тренер</option></select><button className={s.danger} disabled={a.busy} onClick={()=>remove(r.user.id)}>Исключить</button></div>:undefined}))}/>
     <p className={s.note}>Свободные позиции: {open(team)}</p>
     {manage && joined && <a className={s.link} href="#team-training" onClick={()=>sessionStorage.setItem('scrimops-team-training',team.id)}>Тренерская команды →</a>}
     {manage && joined && !isCaptain && <button className={s.danger} disabled={a.busy} onClick={leave}>Покинуть команду</button>}
-    {!manage&&!joined&&team.open_positions.length>0&&(user?<form className={s.fields} onSubmit={apply}><Field label="Открытая позиция"><PositionSelect positions={team.open_positions}/></Field><Field label="Сообщение капитану"><textarea name="note" maxLength={500}/></Field><FormActions busy={a.busy} submit="Подать заявку"/></form>:<a className={s.btn} href="#login">Войти, чтобы подать заявку</a>)}
+    {!manage&&!joined&&team.recruiting&&team.open_positions.length>0&&(user?<form className={s.fields} onSubmit={apply}><Field label="Открытая позиция"><PositionSelect positions={team.open_positions}/></Field><Field label="Сообщение капитану"><textarea name="note" maxLength={500}/></Field><FormActions busy={a.busy} submit="Подать заявку"/></form>:<a className={s.btn} href="#login">Войти, чтобы подать заявку</a>)}
   </section>;
 }
 export function CatalogPage({kind,user}:{kind:'players'|'teams';user:Account|null}) {
-  const [platform,setPlatform]=useState(''),[position,setPosition]=useState(''),[query,setQuery]=useState(''),[selected,setSelected]=useState('');
-  const params=new URLSearchParams();if(platform)params.set('platform',platform);if(position)params.set('position',position);
+  const [platform,setPlatform]=useState(''),[position,setPosition]=useState(''),[query,setQuery]=useState(''),[selected,setSelected]=useState(''),[rank,setRank]=useState(''),[availability,setAvailability]=useState(''),[onlyOpen,setOnlyOpen]=useState(kind==='teams'),[page,setPage]=useState(0);
+  const [applied,setApplied]=useState({platform:'',position:'',rank:'',availability:'',onlyOpen:kind==='teams'});
+  const reset=()=>{setPlatform('');setPosition('');setQuery('');setSelected('');setRank('');setAvailability('');setOnlyOpen(kind==='teams');setApplied({platform:'',position:'',rank:'',availability:'',onlyOpen:kind==='teams'});setPage(0)};
+  const applyFilters=(e:FormEvent<HTMLFormElement>)=>{e.preventDefault();setApplied({platform,position,rank,availability,onlyOpen});setPage(0);setSelected('')};
+  const params=new URLSearchParams({limit:'30',offset:String(page*30)});if(applied.platform)params.set('platform',applied.platform);if(applied.position)params.set('position',applied.position);if(query.trim())params.set('search',query.trim());if(applied.rank.trim())params.set('rank',applied.rank.trim());if(applied.availability.trim())params.set('availability',applied.availability.trim());if(kind==='teams'&&applied.onlyOpen)params.set('recruiting','true');
   const playerState=useData<Listing[]>(kind==='players'?'/listings?'+params:null,[]);
   const teamState=useData<Team[]>(kind==='teams'?'/teams?'+params:null,[]);
   const mine=useData<Team[]>(user?'/teams/me':null,[]);const a=useAction();
@@ -41,34 +46,38 @@ export function CatalogPage({kind,user}:{kind:'players'|'teams';user:Account|nul
     <Tabs active={kind} items={catalogTabs}/>
     <div className={s.catalog}>
       <div className={s.catalogList}>
-        <div className={s.catalogSearch}><Field label={kind==='players'?'Имя игрока':'Название команды'}><input value={query} onChange={e=>setQuery(e.target.value)} placeholder={kind==='players'?'Например, Raven':'Например, Night Howl'}/></Field></div>
+        <div className={s.catalogSearch}><Field label={kind==='players'?'Имя игрока':'Название команды'}><input value={query} maxLength={80} onChange={e=>{setQuery(e.target.value);setPage(0);setSelected('')}} placeholder={kind==='players'?'Например, Raven':'Например, Night Howl'}/></Field></div>
         <Message error={data.error||a.error} success={a.success}/>
-        {data.loading?<Empty>Загрузка каталога…</Empty>:kind==='players'?<DataRows nameColumn="Игрок" columns={['Позиция','Регион','Ранг','Доступность']} empty="Нет опубликованных анкет. Создай свою первую анкету." rows={playerState.data.filter(p=>(p.handle+' '+p.riot_id).toLowerCase().includes(query.toLowerCase())).map(p=>({id:p.id,name:p.handle,values:[role(p.position),p.platform.toUpperCase(),p.rank||'—',p.availability||'—'],action:<button className={s.secondary} onClick={()=>{setSelected(p.id);setInviteTeam('');a.clear()}}>Анкета</button>}))}/>:<DataRows nameColumn="Команда" columns={['Открытые позиции','Регион','Состав']} empty="Пока не найдены команды. Можно создать свою." rows={teamState.data.filter(t=>t.name.toLowerCase().includes(query.toLowerCase())).map(t=>({id:t.id,name:t.name,values:[open(t),t.platform.toUpperCase(),t.roster.length+' / 5'],action:<button className={s.secondary} onClick={()=>setSelected(t.id)}>Открыть</button>}))}/>}
+        {data.loading?<Empty>Загрузка каталога…</Empty>:kind==='players'?<DataRows nameColumn="Игрок" columns={['Позиция','Регион','Ранг','Доступность']} empty="Нет подходящих игроков. Измени фильтры или попробуй другой поиск." rows={playerState.data.map(p=>({id:p.id,name:p.handle,values:[role(p.position),p.platform.toUpperCase(),p.rank||'—',p.availability||'—'],action:<button className={s.secondary} onClick={()=>{setSelected(p.id);setInviteTeam('');a.clear()}}>Анкета</button>}))}/>:<DataRows nameColumn="Команда" columns={['Открытые позиции','Регион','Ранг для набора','Доступность','Состав']} empty="Нет подходящих команд. Измени фильтры или создай свою." rows={teamState.data.map(t=>({id:t.id,name:t.name,values:[t.recruiting?open(t):'Набор закрыт',t.platform.toUpperCase(),t.rank_requirement||'Любой',t.availability||'—',t.roster.length+' / 5'],action:<button className={s.secondary} onClick={()=>setSelected(t.id)}>Открыть</button>}))}/>}
+        {!data.loading&&<div className={s.pager}><button className={s.secondary} disabled={page===0} onClick={()=>{setPage(p=>p-1);setSelected('')}}>Назад</button><span>Страница {page+1}</span><button className={s.secondary} disabled={data.data.length<30||page>=166} onClick={()=>{setPage(p=>p+1);setSelected('')}}>Далее</button></div>}
         {kind==='teams'&&selectedTeam&&<TeamDetail team={selectedTeam} user={user}/>}
         {kind==='players'&&selectedPlayer&&<section className={s.rowDetails}><div className={s.formTitle}><h2>Анкета · {selectedPlayer.handle}</h2><button className={s.secondary} onClick={()=>setSelected('')}>Закрыть</button></div><p className={s.note}>{selectedPlayer.riot_id?selectedPlayer.riot_id+' · указан вручную':'Riot ID не указан'}</p><p className={s.note}>{selectedPlayer.description||'Описание пока не добавлено.'}</p>
           {user&&selectedPlayer.id!==user.id?captains.length>0?<form className={s.fields} onSubmit={invite}><Field label="Команда"><TeamSelect teams={captains} value={inviteTeam} onChange={setInviteTeam}/></Field>
             {chosenTeam&&chosenTeam.open_positions.length>0?<><Field label="Позиция"><PositionSelect positions={chosenTeam.open_positions}/></Field><FormActions busy={a.busy} submit="Пригласить в команду"/></>:<p className={s.note}>{chosenTeam?'Нет свободных позиций':'Выберите состав'}</p>}</form>:<a className={s.link} href="#my-teams">Нужны права капитана или менеджера, чтобы приглашать игроков →</a>:!user?<a className={s.btn} href="#login">Войти, чтобы пригласить</a>:null}
         </section>}
       </div>
-      <aside className={s.filters}><h2>Фильтры</h2><div className={s.fields}>
+      <aside className={s.filters}><h2>Фильтры</h2><form className={s.fields} onSubmit={applyFilters}>
         <Field label="Открытая позиция"><PositionSelect all value={position} onChange={setPosition}/></Field>
         <Field label="Регион"><ServerSelect all value={platform} onChange={setPlatform}/></Field>
-        <button className={s.secondary} type="button" onClick={()=>{setPlatform('');setPosition('');setQuery('');setSelected('')}}>Сбросить</button>
-      </div></aside>
+        <Field label={kind==='players'?'Ранг LoL':'Ранг для набора'}><input value={rank} onChange={e=>setRank(e.target.value)} maxLength={32} placeholder="Любой"/></Field>
+        <Field label="Доступность" note="По словам в указанном расписании"><input value={availability} onChange={e=>setAvailability(e.target.value)} maxLength={120} placeholder="Любое время"/></Field>
+        {kind==='teams'&&<label className={s.inlineCheck}><input type="checkbox" checked={onlyOpen} onChange={e=>setOnlyOpen(e.target.checked)}/> Только открытый набор</label>}
+        <button className={s.btn} type="submit">Применить</button><button className={s.secondary} type="button" onClick={reset}>Сбросить</button>
+      </form></aside>
     </div>
   </>;
 }
 export function MyTeamsPage({user}:{user:Account}) {
   const state=useData<Team[]>('/teams/me',[],12000);const a=useAction();
   const [creating,setCreating]=useState(false);
-  async function create(e:FormEvent<HTMLFormElement>){const f=formData(e);const ok=await a.run(()=>api('/teams',{method:'POST',csrf:user.csrf,body:{name:str(f,'name'),platform:str(f,'platform'),position:str(f,'position'),description:str(f,'description')}}),'Команда создана');if(ok){setCreating(false);state.refresh()}}
+  async function create(e:FormEvent<HTMLFormElement>){const f=formData(e);const ok=await a.run(()=>api('/teams',{method:'POST',csrf:user.csrf,body:{name:str(f,'name'),platform:str(f,'platform'),position:str(f,'position'),description:str(f,'description'),rank_requirement:str(f,'rank_requirement'),availability:str(f,'availability')}}),'Команда создана');if(ok){setCreating(false);state.refresh()}}
   return <><Hero crumb="Команды" title="Мои команды" description="Управляй составом и открытыми позициями." action={<button className={s.btn} onClick={()=>setCreating(v=>!v)}>{creating?'Закрыть':'Создать команду'}</button>}/>
     <Tabs active="my-teams" items={[{id:'teams',title:'Каталог'},{id:'my-teams',title:'Мои команды'},{id:'invitations',title:'Приглашения'},{id:'applications',title:'Заявки'}]}/>
     <Message error={state.error||a.error} success={a.success}/>
     {creating&&<form className={s.panel+' '+s.formPanel+' '+s.fields} onSubmit={create}><h2>Создание команды</h2><div className={s.formGrid}>
       <div className={s.wide}><Field label="Название"><input name="name" required minLength={2} maxLength={40} placeholder="Night Howl"/></Field></div>
       <Field label="Сервер"><ServerSelect/></Field><Field label="Твоя позиция"><PositionSelect/></Field>
-      <div className={s.wide}><Field label="Описание"><textarea name="description" maxLength={500} placeholder="О команде и тренировках"/></Field></div></div>
+      <div className={s.wide}><Field label="Описание"><textarea name="description" maxLength={500} placeholder="О команде и тренировках"/></Field></div><Field label="Требование к рангу"><input name="rank_requirement" maxLength={32} placeholder="Любой"/></Field><Field label="Доступность команды"><input name="availability" maxLength={120} placeholder="Будни, 19:00–22:00 МСК"/></Field></div>
       <FormActions busy={a.busy} submit="Создать команду" onCancel={()=>setCreating(false)}/>
     </form>}
     {state.loading?<Empty>Загружаем составы…</Empty>:state.data.length===0?<Empty>У тебя пока нет команды.<button className={s.btn} onClick={()=>setCreating(true)}>Создать</button></Empty>:<div className={s.teamsGrid}>{state.data.map(t=><TeamDetail team={t} key={t.id} user={user} manage onRefresh={state.refresh}/>)}</div>}
