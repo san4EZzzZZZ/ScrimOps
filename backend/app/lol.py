@@ -341,7 +341,7 @@ async def collector_status(platform: Platform = Platform.ru):
     try:
         async with SessionLocal.begin() as session:
             await ensure_collector_tables(session)
-            from app.tier_store import ensure_aram_seed_table
+            from app.tier_store import ensure_aram_seed_table,collector_coverage
             await ensure_aram_seed_table(session)
             from app.arena_discovery import ensure_arena_tables
             await ensure_arena_tables(session)
@@ -360,7 +360,7 @@ async def collector_status(platform: Platform = Platform.ru):
                     (SELECT state FROM collector_progress WHERE platform=:platform) AS state,
                     (SELECT last_activity FROM collector_progress WHERE platform=:platform) AS last_activity
             """), {"platform": platform.value})
-            return dict(result.mappings().one())
+            return {**dict(result.mappings().one()),"coverage":await collector_coverage(session,platform.value)}
     except (SQLAlchemyError, OSError):
         raise HTTPException(503, "Статус сборщика недоступен") from None
 

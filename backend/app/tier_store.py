@@ -265,6 +265,44 @@ async def refresh_platform(db,platform,backfill=250):
     return ranked_patches
 
 
+async def collector_coverage(db,platform):
+    """Small aggregate diagnostic from materialized snapshots, without Riot calls."""
+    # The status endpoint can be read before the worker has initialized tiers.
+    if not await db.scalar(text("SELECT to_regclass('tier_snapshot') IS NOT NULL")):
+        return {}
+    available=(await db.execute(text("""SELECT DISTINCT queue_id,patch FROM tier_snapshot
+        WHERE platform=:p AND version=:v AND queue_id IN (420,450)"""),
+        {"p":platform,"v":VERSION})).all()
+    result={}
+    for mode,queue in (("ranked",420),("aram",450)):
+        patches=ordered_patches([patch for q,patch in available if q==queue],limit=1)
+        if not patches:continue
+        rows=(await db.execute(text("""SELECT rank_filter,generated_at,
+            (payload->>'matches_analyzed')::bigint AS matches,
+            (payload->>'observations')::bigint AS observations,
+            jsonb_array_length(payload->'tiers') AS champion_roles,
+            (SELECT count(*) FROM jsonb_array_elements(payload->'tiers') entry WHERE entry->>'tier' IS NOT NULL) AS rated
+            FROM tier_snapshot WHERE platform=:p AND version=:v AND queue_id=:q AND patch=:patch"""),
+            {"p":platform,"v":VERSION,"q":queue,"patch":patches[0]})).mappings().all()
+        selected={row["rank_filter"]:row for row in rows}
+        overall=selected.get("ALL")
+        if overall is None:continue
+        def fields(row):
+            return {k:int(row[k] or 0) for k in ("matches","observations","champion_roles","rated")}
+        summary={"patch":patches[0],"updated_at":overall["generated_at"].isoformat(),**fields(overall)}
+        if queue==420:
+            # Exact ranks partition known observations. Combined rank filters
+            # overlap and must never be counted a second time.
+            counts={rank:fields(selected[rank]) for rank in RANKS if rank in selected}
+            known=sum(r["observations"] for r in counts.values())
+            summary.update(known_rank_observations=known,
+                           known_rank_percent=round(100*known/summary["observations"],2) if summary["observations"] else None,
+                           ranks=counts,
+                           groups={rank:fields(selected[rank]) for rank in ("EMERALD_PLUS","DIAMOND_PLUS","MASTER_PLUS") if rank in selected})
+        result[mode]=summary
+    return result
+
+
 async def read_tiers(db,platform,patch,rank,role,queue_id=420):
     available=(await db.execute(text("SELECT DISTINCT patch FROM tier_snapshot WHERE platform=:p AND queue_id=:queue AND version=:v"),
          {"p":platform,"queue":queue_id,"v":VERSION})).scalars().all()

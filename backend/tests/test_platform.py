@@ -856,6 +856,44 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
             async with self.sessions.begin() as db:
                 self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_match_archive")),1)
 
+    async def test_rank_quality_priority_and_history_windows(self):
+        if not self.admin:self.skipTest("PostgreSQL ranked discovery")
+        from app import collector
+        from app.tier_store import store_rank_page
+        from unittest.mock import AsyncMock
+        stamp=int(datetime.now(timezone.utc).timestamp()*1000)
+        with patch.multiple(collector,SessionLocal=self.sessions,PLATFORM="ru",HISTORY_DAYS=14,RANK_REFRESH_SECONDS=180,DISCOVERY_EVERY=8):
+            await collector.init_policy()
+            await collector.set_state("starting")
+            async with self.sessions.begin() as db:
+                await db.execute(text("""INSERT INTO collector_queue(platform,puuid,seed_tier,added_at)
+                    VALUES ('ru','stale','GOLD',now()-interval '1 day'),('ru','fresh','GOLD',now())"""))
+                await store_rank_page(db,"ru",[{"puuid":"stale"}],"GOLD","I",stamp-3*86400000)
+                await store_rank_page(db,"ru",[{"puuid":"fresh"}],"GOLD","I",stamp-1000)
+            self.assertEqual(await collector.next_player(prefer_fresh_rank=True),"fresh")
+            async with self.sessions.begin() as db:
+                await db.execute(text("UPDATE collector_queue SET next_check_at=now()+interval '1 day' WHERE puuid='fresh'"))
+            self.assertEqual(await collector.next_player(prefer_fresh_rank=True),"stale")
+            self.assertTrue(collector.rank_page_due(0,420,1,181,180))
+            self.assertFalse(collector.rank_page_due(0,450,1,181,180))
+            self.assertFalse(collector.rank_page_due(0,420,0,181,180))
+            self.assertFalse(collector.rank_page_due(0,420,1,179,180))
+            self.assertTrue(collector.rank_page_due(8,450,1,0,180))
+            with patch.object(collector,"RANK_REFRESH_SECONDS",0):
+                self.assertFalse(collector.rank_page_due(0,420,1,181,180))
+            self.assertEqual([collector.ranked_recent_only(i,stride=4) for i in range(1,9)],[True,True,True,False]*2)
+            self.assertFalse(collector.ranked_recent_only(1,stride=1))
+            self.assertTrue(collector.ranked_recent_only(4,priority=["GOLD"],stride=4))
+            riot=AsyncMock();riot.get.return_value=[]
+            with patch.object(collector.time,"time",return_value=stamp/1000):
+                await collector.discover_matches(riot,"europe","stale",recent_only=True)
+            self.assertIn(f"startTime={stamp//1000-2*86400}",riot.get.await_args.args[1])
+            async with self.sessions.begin() as db:
+                await db.execute(text("UPDATE collector_queue SET last_discovery_at=NULL WHERE puuid='stale'"))
+            with patch.object(collector.time,"time",return_value=stamp/1000):
+                await collector.discover_matches(riot,"europe","stale",recent_only=False)
+            self.assertIn(f"startTime={stamp//1000-14*86400}",riot.get.await_args.args[1])
+
     async def test_analytics_patch_isolation_on_real_postgres(self):
         if not self.admin:self.skipTest("PostgreSQL analytics integration")
         from app import lol
@@ -1088,6 +1126,17 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(vi["role"],"ARAM");self.assertIsNone(vi["ban_rate"])
                     self.assertEqual(result["observations"],10)
             self.assertEqual(await db.scalar(text("SELECT count(*) FROM tier_observation o JOIN tier_match m USING(platform,match_id) WHERE m.queue_id<>420 AND o.ranked_tier IS NOT NULL")),0)
+            from app.tier_store import collector_coverage
+            coverage=await collector_coverage(db,"ru")
+            self.assertEqual(coverage["ranked"]["patch"],"16.24")
+            self.assertEqual(coverage["ranked"]["observations"],10)
+            self.assertEqual(coverage["ranked"]["known_rank_observations"],2)
+            self.assertEqual(coverage["ranked"]["known_rank_percent"],20.0)
+            self.assertEqual(coverage["ranked"]["ranks"]["GOLD"]["observations"],1)
+            self.assertEqual(coverage["ranked"]["groups"]["EMERALD_PLUS"]["observations"],1)
+            self.assertEqual(coverage["aram"]["patch"],"16.25")
+            self.assertEqual(coverage["aram"]["observations"],10)
+            self.assertNotIn("known_rank_observations",coverage["aram"])
             _,_,matches,_,_=await indexed_build_matches(db,"ru","auto","ALL","Vi","ALL")
             self.assertEqual([m["id"] for m in matches],["RU_1"])
         with patch.object(collector,"SessionLocal",self.sessions):

@@ -78,6 +78,7 @@ docker compose ps
 | COLLECTOR_RANK_OBSERVATIONS, COLLECTOR_HIGH_RANK_OBSERVATIONS | Цели рангового покрытия после базовой цели (10 000/3000 наблюдений) |
 | COLLECTOR_DAILY_REQUESTS | Общий дневной бюджет worker на routing-группу (50 000, не гарантия фактической квоты Riot) |
 | COLLECTOR_LIST_COUNT, COLLECTOR_HISTORY_DAYS, COLLECTOR_DISCOVERY_EVERY, COLLECTOR_TIER_REFRESH_SECONDS | ID за запрос (50), начальное окно (14 дней), discovery через 8 игроков, обновление снимков (300 с) |
+| COLLECTOR_RANK_REFRESH_SECONDS, COLLECTOR_RANKED_HISTORY_STRIDE | Дополнительные страницы League-V4 раз в 180 с при сборе Ranked (0 отключает); каждый 4-й поиск Ranked сохраняет широкое окно истории (1 возвращает общий режим) |
 | COOKIE_SECURE | 0 для локального HTTP; 1 для HTTPS |
 | PUBLIC_BASE_URL, SMTP_HOST, SMTP_PORT, SMTP_USERNAME, SMTP_PASSWORD, SMTP_FROM, SMTP_SSL | Опциональная настоящая доставка ссылки восстановления. Без SMTP экран объясняет недоступность; секреты не публикуются. |
 

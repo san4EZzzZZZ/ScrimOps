@@ -23,7 +23,7 @@ from app.riot_erasure import is_suppressed, fingerprints, document_fingerprints,
 from app.lol import PLATFORMS, ensure_collector_tables, match_player_ids, normalize_match, pack_collector_match, save_players
 from app.analytics_patch import normalize_patch
 from app.tier_store import ensure_tier_tables,store_rank_page,project_match,refresh_platform,available_patches
-from app.tier_engine import RANKS,QUEUES
+from app.tier_engine import RANKS,QUEUES,RANK_WINDOW_MS
 from app.riot_gate import route_group
 from app.purchase_features import sampled,parse_timeline,PARSER_VERSION
 from app.riot_gate import wait_for_slot,record_retry,retry_seconds,GateBusy,GateUnavailable,observe_limits
@@ -42,6 +42,12 @@ DELAY = max(0.0, min(60.0,float(os.getenv("COLLECTOR_DELAY_SECONDS","0"))))
 HISTORY_DAYS=max(1,min(30,int(os.getenv("COLLECTOR_HISTORY_DAYS","14"))))
 LIST_COUNT=max(10,min(100,int(os.getenv("COLLECTOR_LIST_COUNT","50"))))
 DISCOVERY_EVERY=max(1,int(os.getenv("COLLECTOR_DISCOVERY_EVERY","8")))
+# Extra League-V4 pages while Ranked is below its coverage target. The regular
+# shared Riot gate and daily budget still apply; 0 disables timed refresh.
+RANK_REFRESH_SECONDS=max(0,int(os.getenv("COLLECTOR_RANK_REFRESH_SECONDS","180")))
+# Keep some broader historical discovery, but favor matches for which an
+# official rank observation is temporally plausible. 1 restores full history.
+RANKED_HISTORY_STRIDE=max(1,int(os.getenv("COLLECTOR_RANKED_HISTORY_STRIDE","4")))
 SNAPSHOT_SECONDS=max(60,int(os.getenv("COLLECTOR_TIER_REFRESH_SECONDS","300")))
 MAX_PLAYERS = max(1,int(os.getenv("COLLECTOR_MAX_PLAYERS","5000")))
 MATCH_TARGET = max(1,int(os.getenv("COLLECTOR_MATCH_TARGET","50000")))
@@ -307,7 +313,7 @@ async def add_aram_seeds(db,match):
     return len(result.scalars().all())
 
 
-async def next_player(force=False,priority=(),queue_id=420,prefer_aram_pool=True):
+async def next_player(force=False,priority=(),queue_id=420,prefer_aram_pool=True,prefer_fresh_rank=False):
     """Ranked and ARAM have independent discovery queues and cooldowns."""
     if queue_id not in ACTIVE_QUEUES:return None
     ranks=[*RANKS,"UNKNOWN"]
@@ -328,16 +334,31 @@ async def next_player(force=False,priority=(),queue_id=420,prefer_aram_pool=True
                 if pid:return pid
             return None
         cursor=await db.scalar(text("SELECT player_cursor FROM collector_progress WHERE platform=:p"),{"p":PLATFORM}) or 0
-        row=(await db.execute(text("""SELECT puuid,COALESCE(seed_tier,'UNKNOWN') AS tier FROM collector_queue
+        row=(await db.execute(text("""SELECT q.puuid,COALESCE(seed_tier,'UNKNOWN') AS tier FROM collector_queue q
           WHERE platform=:p AND (:force OR COALESCE(next_check_at,processed_at+interval '24 hours',now())<=now())
           ORDER BY CASE WHEN seed_tier=ANY(CAST(:priority AS text[])) THEN 0 ELSE 1 END,
                      mod(COALESCE(array_position(CAST(:ranks AS text[]),COALESCE(seed_tier,'UNKNOWN')),11)-1-:cursor+11,11),
+                     CASE WHEN :fresh AND EXISTS (SELECT 1 FROM collector_rank_snapshots r
+                       WHERE r.platform=q.platform AND r.puuid=q.puuid AND r.observed_at>=:cutoff) THEN 0
+                          WHEN :fresh THEN 1 ELSE 0 END,
                      processed_at ASC NULLS FIRST,added_at,random() LIMIT 1"""),
-            {"p":PLATFORM,"force":force,"ranks":ranks,"cursor":cursor,"priority":list(priority)})).mappings().first()
+            {"p":PLATFORM,"force":force,"ranks":ranks,"cursor":cursor,"priority":list(priority),
+             "fresh":prefer_fresh_rank,"cutoff":int(time.time()*1000)-RANK_WINDOW_MS})).mappings().first()
         if not row:return None
         await db.execute(text("UPDATE collector_progress SET player_cursor=:cursor WHERE platform=:p"),
             {"p":PLATFORM,"cursor":(ranks.index(row["tier"])+1)%len(ranks) if row["tier"] in ranks else 0})
         return row["puuid"]
+
+
+def ranked_recent_only(scan_number,priority=(),stride=None):
+    """Three out of four scans default to recent games; do not narrow ARAM."""
+    stride=RANKED_HISTORY_STRIDE if stride is None else max(1,stride)
+    return bool(priority) or scan_number%stride!=0
+
+
+def rank_page_due(processed,queue_id,remaining,now,next_refresh):
+    return processed>=DISCOVERY_EVERY or (
+        queue_id==420 and remaining>0 and RANK_REFRESH_SECONDS>0 and now>=next_refresh)
 
 
 async def discover_matches(riot,routing,puuid,probe=False,recent_only=False,queue_id=420):
@@ -491,7 +512,8 @@ async def run_worker():
             processed=DISCOVERY_EVERY
             last_probe={q:0.0 for q in ACTIVE_QUEUES}
             # Independent active modes share the existing single regional quota.
-            rotation=COLLECTION_ROTATION;turn=0;aram_seed_turn=0
+            rotation=COLLECTION_ROTATION;turn=0;aram_seed_turn=0;ranked_seed_turn=0
+            next_rank_refresh=0.0
             idle=0
             while True:
                 queue_id=rotation[turn%len(rotation)];turn+=1
@@ -502,8 +524,9 @@ async def run_worker():
                         except asyncio.CancelledError:raise
                         except Exception as exc:log.warning("Optional Arena probe delayed: %s",type(exc).__name__)
                     remaining,priority=await patch_plan(queue_id)
-                    if processed>=DISCOVERY_EVERY:
+                    if rank_page_due(processed,queue_id,remaining,time.monotonic(),next_rank_refresh):
                         await seed_players(riot,shard);processed=0
+                        next_rank_refresh=time.monotonic()+RANK_REFRESH_SECONDS
                     if not remaining:
                         if time.monotonic()-last_probe[queue_id]<900:
                             idle+=1
@@ -515,7 +538,9 @@ async def run_worker():
                             await discover_matches(riot,routing,puuid,probe=True,queue_id=queue_id)
                             await drain_pending(riot,routing,5,latest_first=True,queue_id=queue_id)
                             idle=0
-                        else:await seed_players(riot,shard)
+                        else:
+                            await seed_players(riot,shard)
+                            next_rank_refresh=time.monotonic()+RANK_REFRESH_SECONDS
                         continue
                     async with SessionLocal() as db:
                         queued=await db.scalar(text("SELECT count(*) FROM collector_pending WHERE platform=:p AND queue_id=:queue"),{"p":PLATFORM,"queue":queue_id})
@@ -523,15 +548,18 @@ async def run_worker():
                         await drain_pending(riot,routing,remaining,queue_id=queue_id);idle=0
                         continue
                     if queue_id==450:aram_seed_turn+=1
-                    puuid=await next_player(priority=priority,queue_id=queue_id,prefer_aram_pool=(aram_seed_turn%5!=0))
+                    recent=queue_id==420 and ranked_recent_only(ranked_seed_turn+1,priority)
+                    puuid=await next_player(priority=priority,queue_id=queue_id,prefer_aram_pool=(aram_seed_turn%5!=0),prefer_fresh_rank=recent)
                     if puuid:
-                        await collect_player(riot,routing,puuid,remaining,recent_only=bool(priority),queue_id=queue_id)
+                        if queue_id==420:ranked_seed_turn+=1
+                        await collect_player(riot,routing,puuid,remaining,recent_only=recent,queue_id=queue_id)
                         processed+=1;idle=0
                     else:
                         idle+=1
                         if idle>=len(rotation):
                             if not await seed_players(riot,shard):await set_state("queue_wait");await asyncio.sleep(30)
                             else:await asyncio.sleep(1)
+                            next_rank_refresh=time.monotonic()+RANK_REFRESH_SECONDS
                             idle=0
                 except asyncio.CancelledError:raise
                 except Exception as exc:
