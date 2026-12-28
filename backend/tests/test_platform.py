@@ -95,6 +95,32 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(await reserve_slot(self.sessions,host="euw1"),2)
         self.assertEqual(client.get.await_count,1)
 
+    async def test_learned_method_pacing_preserves_regional_cooldown(self):
+        if not self.admin:self.skipTest("PostgreSQL method pacing integration")
+        from app.riot_gate import reserve_slot,observe_limits,pace_diagnostics
+        method="match_detail"
+        self.assertEqual(await reserve_slot(self.sessions,spacing=0.01,host="europe",method=method),0)
+        await observe_limits(self.sessions,httpx.Headers({"X-Method-Rate-Limit":"30:60","X-Method-Rate-Limit-Count":"1:60","X-App-Rate-Limit":"100:120"}),host="europe",method=method,status=200)
+        self.assertGreater(await reserve_slot(self.sessions,spacing=0.01,host="ru",method=method),1.7)
+        self.assertGreater(await reserve_slot(self.sessions,spacing=0.01,host="ru",method="match_list"),0.9)
+        self.assertEqual(await reserve_slot(self.sessions,spacing=0.01,host="asia",method=method),0)
+        await observe_limits(self.sessions,httpx.Headers({"X-Rate-Limit-Type":"method","Retry-After":"4"}),host="europe",method=method,status=429)
+        self.assertGreater(await reserve_slot(self.sessions,spacing=0.01,host="ru",method="match_list"),3)
+        async with self.sessions() as db:
+            d={row["method"]:row for row in await pace_diagnostics(db,"ru")}
+        self.assertEqual(d[method]["responses"],2)
+        self.assertEqual(d[method]["http_429"],1)
+        self.assertEqual(d[method]["last_limit_type"],"method")
+        self.assertEqual(d[method]["retry_after"],4)
+        self.assertGreater(d[method]["spacing_seconds"],2.1)
+        self.assertAlmostEqual(d["application"]["spacing_seconds"],1.26)
+        await observe_limits(self.sessions,httpx.Headers({"X-Rate-Limit-Type":"application","Retry-After":"5"}),host="europe",method=method,status=429)
+        async with self.sessions() as db:
+            d2={row["method"]:row for row in await pace_diagnostics(db,"ru")}
+        self.assertEqual(d2[method]["spacing_seconds"],d[method]["spacing_seconds"])
+        self.assertGreater(d2["application"]["spacing_seconds"],d["application"]["spacing_seconds"])
+        self.assertGreater(await reserve_slot(self.sessions,spacing=0.01,host="ru",method="match_list"),4)
+
     async def test_accounts_sessions_and_security(self):
         c,u=await self.client("Raven")
         self.assertEqual((await c.get("/api/v1/auth/me")).json()["id"],u["id"])

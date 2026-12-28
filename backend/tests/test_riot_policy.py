@@ -36,6 +36,17 @@ class PolicyTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ,{"RIOT_SHARED_INTERVAL_SECONDS":"0.05"}):
             self.assertGreaterEqual(interval_seconds(),1.3)
 
+    def test_endpoint_labels_and_header_spacing(self):
+        from app.riot_gate import method_label,limit_spacing,limit_type
+        self.assertEqual(method_label("/lol/match/v5/matches/by-puuid/private/ids?queue=420"),"match_list")
+        self.assertEqual(method_label("/lol/match/v5/matches/RU_private/timeline"),"match_timeline")
+        self.assertEqual(method_label("/lol/match/v5/matches/RU_private"),"match_detail")
+        self.assertEqual(method_label("/unknown/private"),"other")
+        self.assertEqual(limit_type(httpx.Headers({"X-Rate-Limit-Type":"METHOD"})),"method")
+        self.assertEqual(limit_type(httpx.Headers({"X-Rate-Limit-Type":"private"})),"unknown")
+        self.assertAlmostEqual(limit_spacing(httpx.Headers({"X-Method-Rate-Limit":"30:60,10:1"}),"X-Method-Rate-Limit"),2.1)
+        self.assertEqual(limit_spacing(httpx.Headers({"X-Method-Rate-Limit":"0:60"}),"X-Method-Rate-Limit"),0)
+
     def test_fingerprints_do_not_reveal_raw_values(self):
         keys=fingerprints("private-id","Test","TAG")
         self.assertEqual(len(keys),2);self.assertEqual(keys,document_fingerprints({"participants":[{"puuid":"private-id","riotIdGameName":"test","riotIdTagline":"tag"}]}))

@@ -360,7 +360,9 @@ async def collector_status(platform: Platform = Platform.ru):
                     (SELECT state FROM collector_progress WHERE platform=:platform) AS state,
                     (SELECT last_activity FROM collector_progress WHERE platform=:platform) AS last_activity
             """), {"platform": platform.value})
-            return {**dict(result.mappings().one()),"coverage":await collector_coverage(session,platform.value)}
+            from app.riot_gate import pace_diagnostics
+            return {**dict(result.mappings().one()),"coverage":await collector_coverage(session,platform.value),
+                    "riot_pacing":await pace_diagnostics(session,platform.value)}
     except (SQLAlchemyError, OSError):
         raise HTTPException(503, "Статус сборщика недоступен") from None
 
@@ -373,9 +375,10 @@ async def player_suggestions(q: str = Query(min_length=2, max_length=64), platfo
     return []  # Real profiles are resolved only by an explicitly entered Riot ID.
 
 async def riot_get(client, host, path):
-    from app.riot_gate import wait_for_slot,record_retry,GateBusy,GateUnavailable,retry_seconds,observe_limits
+    from app.riot_gate import wait_for_slot,record_retry,GateBusy,GateUnavailable,retry_seconds,observe_limits,method_label
+    method=method_label(path)
     try:
-        await wait_for_slot(SessionLocal,host=host)
+        await wait_for_slot(SessionLocal,host=host,method=method)
     except GateBusy as exc:
         raise HTTPException(429,"Локальная очередь запросов Riot занята",headers={"Retry-After":str(exc.seconds)}) from None
     except GateUnavailable:
@@ -384,7 +387,7 @@ async def riot_get(client, host, path):
         response = await client.get(f"https://{host}.api.riotgames.com{path}")
     except httpx.RequestError:
         raise HTTPException(502, "Не удалось связаться с Riot API") from None
-    try:await observe_limits(SessionLocal,response.headers,host=host)
+    try:await observe_limits(SessionLocal,response.headers,host=host,method=method,status=response.status_code)
     except GateUnavailable:raise HTTPException(503,"Контроль лимитов Riot недоступен") from None
     if response.status_code == 404:
         raise HTTPException(404, "Данные игрока не найдены на выбранном сервере")

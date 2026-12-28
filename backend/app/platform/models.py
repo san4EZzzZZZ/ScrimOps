@@ -429,3 +429,16 @@ class RiotRegionGate(Base):
     region: Mapped[str] = mapped_column(String(16),primary_key=True)
     next_at: Mapped[float] = mapped_column(Float,nullable=False,default=0)
     cooldown_until: Mapped[float] = mapped_column(Float,nullable=False,default=0)
+
+
+class RiotMethodPace(Base):
+    """Shared learned endpoint pacing without identities, URLs or API keys."""
+    __tablename__="riot_method_pace"
+    region: Mapped[str]=mapped_column(String(16),primary_key=True)
+    method: Mapped[str]=mapped_column(String(32),primary_key=True)
+    spacing: Mapped[float]=mapped_column(Float,nullable=False,server_default="0")
+    last_at: Mapped[float]=mapped_column(Float,nullable=False,server_default="0")
+    responses: Mapped[int]=mapped_column(Integer,nullable=False,server_default="0")
+    limited: Mapped[int]=mapped_column(Integer,nullable=False,server_default="0")
+    last_limit_type: Mapped[str|None]=mapped_column(String(16),nullable=True)
+    retry_after: Mapped[int|None]=mapped_column(Integer,nullable=True)

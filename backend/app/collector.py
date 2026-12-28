@@ -26,7 +26,7 @@ from app.tier_store import ensure_tier_tables,store_rank_page,project_match,refr
 from app.tier_engine import RANKS,QUEUES,RANK_WINDOW_MS
 from app.riot_gate import route_group
 from app.purchase_features import sampled,parse_timeline,PARSER_VERSION
-from app.riot_gate import wait_for_slot,record_retry,retry_seconds,GateBusy,GateUnavailable,observe_limits
+from app.riot_gate import wait_for_slot,record_retry,retry_seconds,GateBusy,GateUnavailable,observe_limits,method_label
 from app.arena_discovery import ArenaProbe,ensure_arena_tables,ENABLED as ARENA_ENABLED,INTERVAL as ARENA_INTERVAL
 from app.lane_metrics import decode_lane,store_lane_sample,LANE_BUCKET_SQL
 from app.builds import unpack_archive
@@ -227,10 +227,11 @@ class RiotCollector:
         self.next_request = 0.0
 
     async def get(self, host, path):
+        method=method_label(path)
         while True:
             await asyncio.sleep(max(0,self.next_request-time.monotonic()))
             try:
-                await wait_for_slot(SessionLocal,max_wait=15,host=host)
+                await wait_for_slot(SessionLocal,max_wait=15,host=host,method=method)
             except GateBusy as exc:
                 await set_state("rate_limited");await asyncio.sleep(min(60,exc.seconds));continue
             except GateUnavailable:
@@ -247,14 +248,14 @@ class RiotCollector:
                 await set_state("network_wait")
                 await asyncio.sleep(30)
                 continue
-            try:await observe_limits(SessionLocal,response.headers,host=host)
+            try:await observe_limits(SessionLocal,response.headers,host=host,method=method,status=response.status_code)
             except GateUnavailable:
                 await set_state("rate_limited");await asyncio.sleep(30);continue
             if response.status_code == 429:
                 delay=retry_seconds(response.headers.get("Retry-After"))
                 try:await record_retry(SessionLocal,delay,host=host)
                 except GateUnavailable:log.warning("Could not persist Riot cooldown")
-                log.warning("Riot rate limit; waiting %s seconds", delay)
+                log.warning("Riot rate limit; waiting %s seconds (method=%s)", delay,method)
                 await set_state("rate_limited")
                 await asyncio.sleep(delay + 1)
                 continue

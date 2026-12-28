@@ -15,7 +15,7 @@ import httpx
 from sqlalchemy import text
 from app.analytics_patch import normalize_patch
 from app.riot_erasure import document_fingerprints, fingerprints, is_suppressed
-from app.riot_gate import wait_for_slot, observe_limits, record_retry, GateBusy, GateUnavailable
+from app.riot_gate import wait_for_slot, observe_limits, record_retry, GateBusy, GateUnavailable, method_label
 from app.riot_policy import visible_identity
 
 log=logging.getLogger(__name__)
@@ -108,12 +108,13 @@ class ArenaProbe:
 
     async def fetch(self,path):
         """One request only; never sleep/retry in this experimental path."""
+        method=method_label(path)
         try:
-            await wait_for_slot(self.sessions,max_wait=3,host=self.routing)
+            await wait_for_slot(self.sessions,max_wait=3,host=self.routing,method=method)
             if not await self.reserve_request(self.routing):
                 await self.state("shared_budget_wait");return None
             response=await self.client.get(f"https://{self.routing}.api.riotgames.com{path}")
-            await observe_limits(self.sessions,response.headers,host=self.routing)
+            await observe_limits(self.sessions,response.headers,host=self.routing,method=method,status=response.status_code)
             if response.status_code==429:
                 await record_retry(self.sessions,response.headers.get("Retry-After"),host=self.routing)
                 await self.state("rate_limited",429);return None
