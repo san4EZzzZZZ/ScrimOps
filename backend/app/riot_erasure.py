@@ -65,6 +65,7 @@ async def require_visible(keys, sessions=None):
 async def erase(subject, apply=False, sessions=None):
     from app.lol import ensure_collector_tables, ensure_history, ensure_profile_cache, ensure_player_catalog
     from app.tier_store import ensure_tier_tables
+    from app.arena_discovery import ensure_arena_tables
     sessions = sessions or SessionLocal
     puuid = subject.get("puuid")
     name, tag = subject.get("game_name"), subject.get("tag_line")
@@ -76,6 +77,7 @@ async def erase(subject, apply=False, sessions=None):
     async with sessions.begin() as db:
         await ensure_collector_tables(db)
         await ensure_tier_tables(db)
+        await ensure_arena_tables(db)
         await ensure_history(db)
         await ensure_profile_cache(db)
         await ensure_player_catalog(db)
@@ -119,9 +121,18 @@ async def erase(subject, apply=False, sessions=None):
         else:
             counts["collector_queue"] = 0
         if isinstance(puuid,str) and puuid:
-            for table,column in (("collector_rank_snapshots","puuid"),("collector_pending","seed_puuid"),("collector_aram_seed","puuid")):
+            for table,column in (("collector_rank_snapshots","puuid"),("collector_pending","seed_puuid"),("collector_aram_seed","puuid"),("arena_probe_scan","puuid"),("arena_probe_pending","seed_puuid")):
                 stmt=text(f"DELETE FROM {table} WHERE {column}=:v" if apply else f"SELECT count(*) FROM {table} WHERE {column}=:v")
                 result=await db.execute(stmt,{"v":puuid});counts[table]=result.rowcount if apply else result.scalar_one()
+        # Arena stores only anonymous placements and private erasure hashes.
+        # Removing the subject invalidates the entire matched Arena observation.
+        arena_where="subject_digests && CAST(:keys AS text[])"
+        arena_params={"keys":list(keys)}
+        if apply:
+            result=await db.execute(text("DELETE FROM arena_match WHERE "+arena_where),arena_params)
+            counts["arena_match"]=result.rowcount
+        else:
+            counts["arena_match"]=await db.scalar(text("SELECT count(*) FROM arena_match WHERE "+arena_where),arena_params)
         counts["tier_snapshot_invalidated"]=0
         # The projection rows cascade from the canonical archive. Never leave cached aggregates from erased matches.
         for platform in {p for p,_ in affected}:

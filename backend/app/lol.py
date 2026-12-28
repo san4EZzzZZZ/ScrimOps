@@ -343,6 +343,8 @@ async def collector_status(platform: Platform = Platform.ru):
             await ensure_collector_tables(session)
             from app.tier_store import ensure_aram_seed_table
             await ensure_aram_seed_table(session)
+            from app.arena_discovery import ensure_arena_tables
+            await ensure_arena_tables(session)
             result = await session.execute(text("""
                 SELECT (SELECT count(*) FROM (SELECT match_id FROM collector_matches WHERE platform=:platform
                     UNION SELECT match_id FROM collector_match_archive WHERE platform=:platform) ids) AS matches,
@@ -350,6 +352,11 @@ async def collector_status(platform: Platform = Platform.ru):
                     (SELECT count(*) FROM collector_queue WHERE platform=:platform AND processed_at IS NOT NULL) AS processed,
                     (SELECT count(*) FROM collector_aram_seed WHERE platform=:platform) AS aram_seed_players,
                     (SELECT count(*) FROM collector_aram_seed WHERE platform=:platform AND last_discovery_at IS NOT NULL) AS aram_seed_processed,
+                    (SELECT count(*) FROM arena_match WHERE platform=:platform) AS arena_matches,
+                    (SELECT count(*) FROM arena_probe_pending WHERE platform=:platform) AS arena_pending,
+                    (SELECT scans FROM arena_probe_state WHERE platform=:platform) AS arena_scans,
+                    (SELECT state FROM arena_probe_state WHERE platform=:platform) AS arena_state,
+                    (SELECT http_status FROM arena_probe_state WHERE platform=:platform) AS arena_http_status,
                     (SELECT state FROM collector_progress WHERE platform=:platform) AS state,
                     (SELECT last_activity FROM collector_progress WHERE platform=:platform) AS last_activity
             """), {"platform": platform.value})

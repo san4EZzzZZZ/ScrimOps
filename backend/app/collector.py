@@ -27,6 +27,7 @@ from app.tier_engine import RANKS,QUEUES
 from app.riot_gate import route_group
 from app.purchase_features import sampled,parse_timeline,PARSER_VERSION
 from app.riot_gate import wait_for_slot,record_retry,retry_seconds,GateBusy,GateUnavailable,observe_limits
+from app.arena_discovery import ArenaProbe,ensure_arena_tables,ENABLED as ARENA_ENABLED,INTERVAL as ARENA_INTERVAL
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -101,6 +102,7 @@ async def init_policy():
     async with SessionLocal.begin() as session:
         await ensure_collector_tables(session)
         await ensure_tier_tables(session)
+        await ensure_arena_tables(session)
         await session.execute(text("ALTER TABLE collector_queue ADD COLUMN IF NOT EXISTS next_check_at TIMESTAMPTZ"))
         await session.execute(text("ALTER TABLE collector_queue ADD COLUMN IF NOT EXISTS empty_scans INTEGER NOT NULL DEFAULT 0"))
         await session.execute(text("ALTER TABLE collector_queue ADD COLUMN IF NOT EXISTS last_discovery_at BIGINT"))
@@ -484,6 +486,8 @@ async def run_worker():
         shard,routing=PLATFORMS[PLATFORM]
         async with httpx.AsyncClient(timeout=15,headers={"X-Riot-Token":key}) as client:
             riot=RiotCollector(client)
+            arena=ArenaProbe(SessionLocal,PLATFORM,shard,routing,client,reserve_request) if ARENA_ENABLED else None
+            next_arena=0.0
             processed=DISCOVERY_EVERY
             last_probe={q:0.0 for q in ACTIVE_QUEUES}
             # Independent active modes share the existing single regional quota.
@@ -492,6 +496,11 @@ async def run_worker():
             while True:
                 queue_id=rotation[turn%len(rotation)];turn+=1
                 try:
+                    if arena and time.monotonic()>=next_arena:
+                        next_arena=time.monotonic()+ARENA_INTERVAL
+                        try:await arena.step()
+                        except asyncio.CancelledError:raise
+                        except Exception as exc:log.warning("Optional Arena probe delayed: %s",type(exc).__name__)
                     remaining,priority=await patch_plan(queue_id)
                     if processed>=DISCOVERY_EVERY:
                         await seed_players(riot,shard);processed=0

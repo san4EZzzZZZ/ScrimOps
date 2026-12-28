@@ -996,6 +996,70 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
             async with self.sessions.begin() as db:
                 self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_aram_seed WHERE puuid=:p"),{"p":next_id}),0)
 
+    async def test_arena_scout_uses_shared_budget_persists_matches_and_stops_on_denial(self):
+        if not self.admin:self.skipTest("PostgreSQL Arena experimental discovery")
+        import httpx
+        from app import collector,arena_discovery as arena
+        from unittest.mock import AsyncMock
+        from test_arena_discovery import sample
+        from app.riot_erasure import erase
+        with patch.object(collector,"SessionLocal",self.sessions):
+            await collector.init_policy()
+        async with self.sessions.begin() as db:
+            await db.execute(text("INSERT INTO collector_queue(platform,puuid) VALUES ('ru','seed')"))
+        client=AsyncMock()
+        reserve=AsyncMock(return_value=True)
+        gate=AsyncMock();observe=AsyncMock();retry=AsyncMock()
+        scout=arena.ArenaProbe(self.sessions,"ru","ru","europe",client,reserve)
+        with patch.multiple(arena,wait_for_slot=gate,observe_limits=observe,record_retry=retry):
+            client.get.return_value=httpx.Response(200,json=["RU_1700"])
+            await scout.step()
+            self.assertEqual(reserve.await_count,1)
+            self.assertIn("queue=1700",client.get.await_args.args[0])
+            async with self.sessions.begin() as db:
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM arena_probe_pending")),1)
+                await db.execute(text("UPDATE arena_probe_state SET next_run=now()"))
+            client.get.return_value=httpx.Response(200,json={"info":sample(size=2,teams=4,queue=1700)})
+            await scout.step()
+            async with self.sessions.begin() as db:
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM arena_match")),1)
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM arena_probe_pending")),0)
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_match_archive")),0)
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM tier_match")),0)
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM arena_probe_scan WHERE observed")),8)
+                await db.execute(text("UPDATE arena_probe_state SET next_run=now()"))
+            client.get.return_value=httpx.Response(429,headers={"Retry-After":"9"})
+            await scout.step()
+            self.assertEqual(retry.await_count,1)
+            async with self.sessions.begin() as db:
+                self.assertFalse(await db.scalar(text("SELECT blocked FROM arena_probe_state")))
+                await db.execute(text("UPDATE arena_probe_state SET next_run=now()"))
+            client.get.return_value=httpx.Response(403)
+            await scout.step()
+            n=client.get.await_count
+            self.assertEqual(n,4)
+            self.assertEqual(gate.await_count,n);self.assertEqual(reserve.await_count,n)
+            async with self.sessions.begin() as db:
+                self.assertTrue(await db.scalar(text("SELECT blocked FROM arena_probe_state")))
+                self.assertEqual(await db.scalar(text("SELECT http_status FROM arena_probe_state")),403)
+                # Regular Ranked/ARAM worker state is not changed by the probe.
+                await db.execute(text("UPDATE arena_probe_state SET next_run=now()"))
+            # A new scout instance must not retry a persisted access denial.
+            await arena.ArenaProbe(self.sessions,"ru","ru","europe",client,reserve).step()
+            self.assertEqual(client.get.await_count,n)
+        from app import lol
+        with patch.object(lol,"SessionLocal",self.sessions):
+            state=await lol.collector_status(lol.Platform.ru)
+            self.assertEqual(state["arena_matches"],1)
+            self.assertEqual(state["arena_state"],"access_stopped")
+            self.assertEqual(state["arena_http_status"],403)
+            self.assertEqual(state["matches"],0)
+        result=await erase({"puuid":"P1"},True,self.sessions)
+        self.assertEqual(result["arena_match"],1)
+        self.assertEqual(result["arena_probe_scan"],1)
+        async with self.sessions.begin() as db:
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM arena_match")),0)
+
     async def test_independent_aram_modes_and_ranked_snapshots(self):
         if not self.admin:self.skipTest("PostgreSQL mode isolation")
         import json
