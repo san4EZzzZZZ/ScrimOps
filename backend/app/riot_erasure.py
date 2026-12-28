@@ -119,7 +119,7 @@ async def erase(subject, apply=False, sessions=None):
         else:
             counts["collector_queue"] = 0
         if isinstance(puuid,str) and puuid:
-            for table,column in (("collector_rank_snapshots","puuid"),("collector_pending","seed_puuid")):
+            for table,column in (("collector_rank_snapshots","puuid"),("collector_pending","seed_puuid"),("collector_aram_seed","puuid")):
                 stmt=text(f"DELETE FROM {table} WHERE {column}=:v" if apply else f"SELECT count(*) FROM {table} WHERE {column}=:v")
                 result=await db.execute(stmt,{"v":puuid});counts[table]=result.rowcount if apply else result.scalar_one()
         counts["tier_snapshot_invalidated"]=0

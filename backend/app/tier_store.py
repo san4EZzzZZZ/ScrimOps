@@ -69,9 +69,25 @@ MODE_DDL=(
       FOREIGN KEY(platform,puuid) REFERENCES collector_queue(platform,puuid) ON DELETE CASCADE)""",
 )
 
+# Private discovery identifiers for public ARAM only; never join to rank projections.
+ARAM_SEED_DDL=(
+    """CREATE TABLE IF NOT EXISTS collector_aram_seed (
+        platform TEXT NOT NULL, puuid TEXT NOT NULL,
+        added_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        last_discovery_at BIGINT, next_check_at TIMESTAMPTZ,
+        empty_scans INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(platform,puuid))""",
+    "CREATE INDEX IF NOT EXISTS ix_aram_seed_due ON collector_aram_seed(platform,next_check_at,last_discovery_at)",
+)
+
+async def ensure_aram_seed_table(db):
+    for statement in ARAM_SEED_DDL:await db.execute(text(statement))
+
 async def ensure_tier_tables(db):
     for statement in DDL:await db.execute(text(statement))
     for statement in MODE_DDL:await db.execute(text(statement))
+    await ensure_aram_seed_table(db)
 
 
 def valid_match(match):

@@ -270,6 +270,12 @@ async def champion_tiers(platform: Platform=Platform.ru,
                 "available_patches":["DEMO"] if platform.value=="ru" else [],"source":"demo","synthetic":True,
                 "matches_analyzed":sum(r["games"] for r in rows)//10,"min_games":MIN_GAMES,
                 "observations":sum(r["games"] for r in rows if role=="ALL" or r["role"]==role),"tiers":score_rows(rows,role),"updated_at":None}
+    if queue_id==2400:
+        # Riot does not expose this mode through the authorized public Match-V5 API.
+        # Do not publish even a pre-existing archive/snapshot as current live data.
+        return {**scope,"queue":"ARAM_MAYHEM","patch":"unknown" if patch=="auto" else patch,
+                "available_patches":[],"source":"riot_unavailable","synthetic":False,
+                "matches_analyzed":0,"min_games":MIN_GAMES,"observations":0,"tiers":[],"updated_at":None}
     try:
         async with SessionLocal() as session:
             data=await read_tiers(session,platform.value,patch,rank,role,queue_id)
@@ -335,11 +341,15 @@ async def collector_status(platform: Platform = Platform.ru):
     try:
         async with SessionLocal.begin() as session:
             await ensure_collector_tables(session)
+            from app.tier_store import ensure_aram_seed_table
+            await ensure_aram_seed_table(session)
             result = await session.execute(text("""
                 SELECT (SELECT count(*) FROM (SELECT match_id FROM collector_matches WHERE platform=:platform
                     UNION SELECT match_id FROM collector_match_archive WHERE platform=:platform) ids) AS matches,
                     (SELECT count(*) FROM collector_queue WHERE platform=:platform) AS players,
                     (SELECT count(*) FROM collector_queue WHERE platform=:platform AND processed_at IS NOT NULL) AS processed,
+                    (SELECT count(*) FROM collector_aram_seed WHERE platform=:platform) AS aram_seed_players,
+                    (SELECT count(*) FROM collector_aram_seed WHERE platform=:platform AND last_discovery_at IS NOT NULL) AS aram_seed_processed,
                     (SELECT state FROM collector_progress WHERE platform=:platform) AS state,
                     (SELECT last_activity FROM collector_progress WHERE platform=:platform) AS last_activity
             """), {"platform": platform.value})

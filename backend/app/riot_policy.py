@@ -7,7 +7,7 @@ import re
 import ipaddress
 from urllib.parse import urlparse
 
-PUBLIC_QUEUES = frozenset({400, 420, 430, 440, 450, 490, 2400})
+PUBLIC_QUEUES = frozenset({400, 420, 430, 440, 450, 490}) # Mayhem is intentionally private.
 
 
 def public_match(info):

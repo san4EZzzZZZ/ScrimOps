@@ -18,7 +18,7 @@ from sqlalchemy import text
 
 from app.database import SessionLocal, engine
 from app import demo
-from app.riot_policy import public_match, deployment_errors
+from app.riot_policy import public_match, deployment_errors, stored_identity_visible
 from app.riot_erasure import is_suppressed, fingerprints, document_fingerprints, suppressed_keys
 from app.lol import PLATFORMS, ensure_collector_tables, match_player_ids, normalize_match, pack_collector_match, save_players
 from app.analytics_patch import normalize_patch
@@ -45,7 +45,11 @@ SNAPSHOT_SECONDS=max(60,int(os.getenv("COLLECTOR_TIER_REFRESH_SECONDS","300")))
 MAX_PLAYERS = max(1,int(os.getenv("COLLECTOR_MAX_PLAYERS","5000")))
 MATCH_TARGET = max(1,int(os.getenv("COLLECTOR_MATCH_TARGET","50000")))
 ARAM_TARGET=max(1,int(os.getenv("COLLECTOR_ARAM_MATCH_TARGET","25000")))
-MAYHEM_TARGET=max(1,int(os.getenv("COLLECTOR_MAYHEM_MATCH_TARGET","25000")))
+# Riot intentionally withholds public Mayhem match data. Keep old archive rows
+# untouched; never request this mode or schedule repeated empty probes.
+COLLECTION_ROTATION=(420,450)
+ACTIVE_QUEUES=frozenset(COLLECTION_ROTATION)
+ARAM_MAX_PLAYERS=max(1,min(25000,int(os.getenv("COLLECTOR_ARAM_MAX_PLAYERS","5000"))))
 MAX_PATCH_MATCHES=max(MATCH_TARGET,int(os.getenv("COLLECTOR_MAX_MATCHES_PER_PATCH","150000")))
 RANK_TARGET=max(0,int(os.getenv("COLLECTOR_RANK_OBSERVATIONS","10000")))
 HIGH_RANK_TARGET=max(0,int(os.getenv("COLLECTOR_HIGH_RANK_OBSERVATIONS","3000")))
@@ -120,9 +124,10 @@ async def reserve_request(host=None):
 
 async def patch_plan(queue_id=420):
     """Target overall sample, then fill missing official-rank coverage with a hard cap."""
+    if queue_id not in ACTIVE_QUEUES:return 0,[]
     async with SessionLocal() as db:
         patches=await available_patches(db,PLATFORM,queue_id)
-        target={420:MATCH_TARGET,450:ARAM_TARGET,2400:MAYHEM_TARGET}[queue_id]
+        target={420:MATCH_TARGET,450:ARAM_TARGET}[queue_id]
         if not patches:return target,[]
         patch=patches[0]
         n=await db.scalar(text("SELECT count(*) FROM tier_match WHERE platform=:p AND patch=:patch AND queue_id=:queue AND eligible"),{"p":PLATFORM,"patch":patch,"queue":queue_id})
@@ -262,16 +267,64 @@ async def seed_players(riot, shard):
     return bool(players)
 
 
-async def next_player(force=False,priority=(),queue_id=420):
-    """Fair round-robin across official seeds; unranked legacy seeds are separate."""
+async def add_aram_seeds(db,match):
+    """Expand only from actually observed public, visible ARAM participants.
+
+    No player names, rank linkage or match identity are stored in the seed pool.
+    The canonical archived data is not scanned again for discovery.
+    """
+    if match.get("queue_id")!=450:return 0
+    candidates=list({p["puuid"] for p in match.get("participants",[])
+        if isinstance(p,dict) and isinstance(p.get("puuid"),str) and p["puuid"]
+        and stored_identity_visible(p)})
+    if not candidates:return 0
+    random.shuffle(candidates)
+    params={"p":PLATFORM,"ids":candidates}
+    existing=set((await db.execute(text("""UPDATE collector_aram_seed SET last_seen_at=now()
+        WHERE platform=:p AND puuid=ANY(CAST(:ids AS text[])) RETURNING puuid"""),params)).scalars())
+    new=[pid for pid in candidates if pid not in existing]
+    if not new:return 0
+    size=await db.scalar(text("SELECT count(*) FROM collector_aram_seed WHERE platform=:p"),{"p":PLATFORM})
+    room=max(0,ARAM_MAX_PLAYERS-size)
+    if room<len(new):
+        # Only retire old scanned, inactive IDs, never a seed with pending work.
+        removed=await db.execute(text("""DELETE FROM collector_aram_seed a USING (
+            SELECT puuid FROM collector_aram_seed q WHERE platform=:p
+            AND last_discovery_at IS NOT NULL AND empty_scans>=3
+            AND last_seen_at<now()-interval '7 days'
+            AND NOT EXISTS(SELECT 1 FROM collector_pending m WHERE m.platform=q.platform AND m.seed_puuid=q.puuid AND m.queue_id=450)
+            ORDER BY last_seen_at LIMIT :lim) old WHERE a.platform=:p AND a.puuid=old.puuid RETURNING a.puuid"""),
+            {"p":PLATFORM,"lim":len(new)-room})
+        room+=len(removed.scalars().all())
+    if not room:return 0
+    result=await db.execute(text("""INSERT INTO collector_aram_seed(platform,puuid,last_discovery_at,next_check_at,empty_scans)
+        SELECT :p,u.pid,s.last_discovery_at,s.next_check_at,COALESCE(s.empty_scans,0)
+        FROM unnest(CAST(:ids AS text[])) u(pid)
+        LEFT JOIN collector_mode_scan s ON s.platform=:p AND s.puuid=u.pid AND s.queue_id=450
+        ON CONFLICT DO NOTHING RETURNING puuid"""),{"p":PLATFORM,"ids":new[:room]})
+    return len(result.scalars().all())
+
+
+async def next_player(force=False,priority=(),queue_id=420,prefer_aram_pool=True):
+    """Ranked and ARAM have independent discovery queues and cooldowns."""
+    if queue_id not in ACTIVE_QUEUES:return None
     ranks=[*RANKS,"UNKNOWN"]
     async with SessionLocal.begin() as db:
-        if queue_id!=420:
-            return await db.scalar(text("""SELECT q.puuid FROM collector_queue q
-                LEFT JOIN collector_mode_scan s ON s.platform=q.platform AND s.puuid=q.puuid AND s.queue_id=:queue
+        if queue_id==450:
+            pool_sql="""SELECT q.puuid FROM collector_aram_seed q WHERE q.platform=:p
+                AND (:force OR COALESCE(q.next_check_at,now())<=now())
+                ORDER BY q.last_discovery_at ASC NULLS FIRST,random() LIMIT 1"""
+            ranked_sql="""SELECT q.puuid FROM collector_queue q
+                LEFT JOIN collector_mode_scan s ON s.platform=q.platform AND s.puuid=q.puuid AND s.queue_id=450
                 WHERE q.platform=:p AND (:force OR COALESCE(s.next_check_at,now())<=now())
-                ORDER BY s.last_discovery_at ASC NULLS FIRST,q.added_at,random() LIMIT 1"""),
-                {"queue":queue_id,"p":PLATFORM,"force":force})
+                AND NOT EXISTS(SELECT 1 FROM collector_aram_seed a WHERE a.platform=q.platform AND a.puuid=q.puuid)
+                ORDER BY s.last_discovery_at ASC NULLS FIRST,q.added_at,random() LIMIT 1"""
+            # Preserve some independent ranked-seed exploration to mitigate snowball bias.
+            order=(pool_sql,ranked_sql) if prefer_aram_pool else (ranked_sql,pool_sql)
+            for sql in order:
+                pid=await db.scalar(text(sql),{"p":PLATFORM,"force":force})
+                if pid:return pid
+            return None
         cursor=await db.scalar(text("SELECT player_cursor FROM collector_progress WHERE platform=:p"),{"p":PLATFORM}) or 0
         row=(await db.execute(text("""SELECT puuid,COALESCE(seed_tier,'UNKNOWN') AS tier FROM collector_queue
           WHERE platform=:p AND (:force OR COALESCE(next_check_at,processed_at+interval '24 hours',now())<=now())
@@ -286,13 +339,19 @@ async def next_player(force=False,priority=(),queue_id=420):
 
 
 async def discover_matches(riot,routing,puuid,probe=False,recent_only=False,queue_id=420):
-    if await is_suppressed(fingerprints(puuid=puuid),SessionLocal):return 0
+    if queue_id not in ACTIVE_QUEUES:return 0
+    if await is_suppressed(fingerprints(puuid=puuid),SessionLocal):
+        if queue_id==450:
+            async with SessionLocal.begin() as db:
+                await db.execute(text("DELETE FROM collector_aram_seed WHERE platform=:p AND puuid=:id"),{"p":PLATFORM,"id":puuid})
+        return 0
     await set_state("discovering_matches")
     async with SessionLocal() as db:
         if queue_id==420:
             last=await db.scalar(text("SELECT last_discovery_at FROM collector_queue WHERE platform=:p AND puuid=:id"),{"p":PLATFORM,"id":puuid})
         else:
-            last=await db.scalar(text("SELECT last_discovery_at FROM collector_mode_scan WHERE platform=:p AND puuid=:id AND queue_id=:queue"),{"p":PLATFORM,"id":puuid,"queue":queue_id})
+            pooled=(await db.execute(text("SELECT last_discovery_at FROM collector_aram_seed WHERE platform=:p AND puuid=:id"),{"p":PLATFORM,"id":puuid})).first()
+            last=pooled[0] if pooled is not None else await db.scalar(text("SELECT last_discovery_at FROM collector_mode_scan WHERE platform=:p AND puuid=:id AND queue_id=:queue"),{"p":PLATFORM,"id":puuid,"queue":queue_id})
     now=int(time.time())
     start=max(now-(2 if recent_only else HISTORY_DAYS)*86400,(last or 0)//1000-7200)
     list_count=5 if probe else LIST_COUNT
@@ -311,18 +370,25 @@ async def discover_matches(riot,routing,puuid,probe=False,recent_only=False,queu
         if queue_id==420:
             await db.execute(text("UPDATE collector_queue SET last_discovery_at=:stamp WHERE platform=:p AND puuid=:id"),{"p":PLATFORM,"id":puuid,"stamp":now*1000})
         else:
-            previous=await db.scalar(text("SELECT empty_scans FROM collector_mode_scan WHERE platform=:p AND puuid=:id AND queue_id=:queue"),{"p":PLATFORM,"id":puuid,"queue":queue_id}) or 0
+            params={"p":PLATFORM,"id":puuid,"queue":queue_id}
+            pooled=(await db.execute(text("SELECT empty_scans FROM collector_aram_seed WHERE platform=:p AND puuid=:id"),params)).first()
+            previous=pooled[0] if pooled is not None else (await db.scalar(text("SELECT empty_scans FROM collector_mode_scan WHERE platform=:p AND puuid=:id AND queue_id=:queue"),params) or 0)
             streak=0 if count else previous+1
-            await db.execute(text("""INSERT INTO collector_mode_scan(platform,puuid,queue_id,last_discovery_at,next_check_at,empty_scans)
-              VALUES (:p,:id,:queue,:stamp,now()+make_interval(days=>:days),:streak)
-              ON CONFLICT(platform,puuid,queue_id) DO UPDATE SET last_discovery_at=EXCLUDED.last_discovery_at,next_check_at=EXCLUDED.next_check_at,empty_scans=EXCLUDED.empty_scans"""),
-              {"p":PLATFORM,"id":puuid,"queue":queue_id,"stamp":now*1000,"days":cooldown_days(streak),"streak":streak})
+            params.update(stamp=now*1000,days=cooldown_days(streak),streak=streak)
+            if pooled is not None:
+                await db.execute(text("""UPDATE collector_aram_seed SET last_discovery_at=:stamp,next_check_at=now()+make_interval(days=>:days),empty_scans=:streak
+                  WHERE platform=:p AND puuid=:id"""),params)
+            else:
+                await db.execute(text("""INSERT INTO collector_mode_scan(platform,puuid,queue_id,last_discovery_at,next_check_at,empty_scans)
+                  VALUES (:p,:id,:queue,:stamp,now()+make_interval(days=>:days),:streak)
+                  ON CONFLICT(platform,puuid,queue_id) DO UPDATE SET last_discovery_at=EXCLUDED.last_discovery_at,next_check_at=EXCLUDED.next_check_at,empty_scans=EXCLUDED.empty_scans"""),params)
     if queue_id==420:await finish_player(puuid,count)
     return count
 
 
 async def drain_pending(riot,routing,remaining,limit=25,latest_first=False,queue_id=420):
     """Pending IDs survive process failure. Archive + projection + queue removal are one transaction."""
+    if queue_id not in ACTIVE_QUEUES:return remaining
     async with SessionLocal() as db:
         order="DESC" if latest_first else "ASC"
         pending=(await db.execute(text(f"""SELECT match_id,seed_puuid FROM collector_pending WHERE platform=:p AND queue_id=:queue
@@ -363,7 +429,8 @@ async def drain_pending(riot,routing,remaining,limit=25,latest_first=False,queue
               VALUES (:p,:id,:payload,CAST(:stats AS jsonb)) ON CONFLICT DO NOTHING RETURNING match_id"""),
                 {"p":PLATFORM,"id":mid,"payload":payload,"stats":json.dumps(stats,ensure_ascii=False,separators=(",",":"))})
             if insertion.scalar_one_or_none():
-                await project_match(db,PLATFORM,mid,normalized)
+                eligible=await project_match(db,PLATFORM,mid,normalized)
+                if eligible and queue_id==450:await add_aram_seeds(db,normalized)
                 new=True;remaining-=1
             await db.execute(text("DELETE FROM collector_pending WHERE platform=:p AND match_id=:id"),{"p":PLATFORM,"id":mid})
         if new:await collect_timeline(riot,routing,mid,info)
@@ -418,9 +485,9 @@ async def run_worker():
         async with httpx.AsyncClient(timeout=15,headers={"X-Riot-Token":key}) as client:
             riot=RiotCollector(client)
             processed=DISCOVERY_EVERY
-            last_probe={q:0.0 for q in QUEUES}
-            # Ranked gets half the turns; ARAM and Mayhem a quarter each.
-            rotation=(420,450,420,2400);turn=0
+            last_probe={q:0.0 for q in ACTIVE_QUEUES}
+            # Independent active modes share the existing single regional quota.
+            rotation=COLLECTION_ROTATION;turn=0;aram_seed_turn=0
             idle=0
             while True:
                 queue_id=rotation[turn%len(rotation)];turn+=1
@@ -446,7 +513,8 @@ async def run_worker():
                     if queued:
                         await drain_pending(riot,routing,remaining,queue_id=queue_id);idle=0
                         continue
-                    puuid=await next_player(priority=priority,queue_id=queue_id)
+                    if queue_id==450:aram_seed_turn+=1
+                    puuid=await next_player(priority=priority,queue_id=queue_id,prefer_aram_pool=(aram_seed_turn%5!=0))
                     if puuid:
                         await collect_player(riot,routing,puuid,remaining,recent_only=bool(priority),queue_id=queue_id)
                         processed+=1;idle=0

@@ -947,31 +947,54 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
             aggregate=await read_tiers(db,"ru","auto","ALL","ALL")
             self.assertEqual({x["champion"] for x in aggregate["tiers"]},{"LeeSin","Vi"})
 
-    async def test_mode_collector_discovery_and_pending_are_independent(self):
+    async def test_aram_seeds_expand_privately_and_mayhem_never_queries(self):
         if not self.admin:self.skipTest("PostgreSQL mode collection")
         from app import collector
+        from app.riot_erasure import erase
         from unittest.mock import AsyncMock
         stamp=int(datetime.now(timezone.utc).timestamp()*1000)
-        with patch.multiple(collector,SessionLocal=self.sessions,PLATFORM="ru",TIMELINE_PERCENT=0):
+        with patch.multiple(collector,SessionLocal=self.sessions,PLATFORM="ru",TIMELINE_PERCENT=0,ARAM_MAX_PLAYERS=9):
             await collector.init_policy()
             await collector.set_state("starting")
             async with self.sessions.begin() as db:
                 await db.execute(text("INSERT INTO collector_queue(platform,puuid) VALUES ('ru','seed')"))
+                await db.execute(text("INSERT INTO collector_pending(platform,match_id,seed_puuid,queue_id) VALUES ('ru','RU_152','seed',2400)"))
             fake=AsyncMock()
-            fake.get.side_effect=[["RU_151"],["RU_152"]]
+            fake.get.side_effect=[["RU_151"]]
             self.assertEqual(await collector.discover_matches(fake,"europe","seed",queue_id=450),1)
-            self.assertEqual(await collector.discover_matches(fake,"europe","seed",queue_id=2400),1)
-            paths=[call.args[1] for call in fake.get.await_args_list]
-            self.assertIn("queue=450",paths[0]);self.assertIn("queue=2400",paths[1])
+            self.assertEqual(await collector.discover_matches(fake,"europe","seed",queue_id=2400),0)
+            self.assertEqual(await collector.drain_pending(fake,"europe",1,queue_id=2400),1)
+            self.assertEqual(fake.get.await_count,1)
+            self.assertIn("queue=450",fake.get.await_args_list[0].args[1])
+            self.assertEqual(collector.ACTIVE_QUEUES,{420,450})
             self.assertIsNone(await collector.next_player(queue_id=450))
             self.assertIsNotNone(await collector.next_player(queue_id=420))
-            players=[{"puuid":"seed" if i==0 else f"p{i}","championId":i+1,"championName":f"C{i}","win":i<5,"teamPosition":""} for i in range(10)]
+            players=[{"puuid":"seed" if i==0 else f"p{i}","championId":i+1,"championName":f"C{i}","win":i<5,"teamPosition":"",
+                      "riotIdGameName":f"Player{i}" if i!=9 else "", "riotIdTagline":"TAG" if i!=9 else ""} for i in range(10)]
             fake.get.side_effect=[{"info":{"queueId":450,"gameDuration":1800,"gameStartTimestamp":stamp,"gameVersion":"16.24.1","participants":players}}]
             self.assertEqual(await collector.drain_pending(fake,"europe",1,queue_id=450),0)
             async with self.sessions.begin() as db:
                 self.assertEqual(await db.scalar(text("SELECT queue_id FROM collector_pending")),2400)
                 self.assertEqual(await db.scalar(text("SELECT queue_id FROM tier_match")),450)
-                self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_mode_scan")),2)
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_mode_scan")),1)
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_aram_seed")),9)
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_aram_seed WHERE puuid='p9'")),0)
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_queue")),1)
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM tier_observation WHERE puuid IS NOT NULL")),0)
+                # Pool is bounded; new participants don't displace unscanned seeds.
+                self.assertEqual(await collector.add_aram_seeds(db,{"queue_id":450,"participants":[{"puuid":"extra","identity_visible":True}]}),0)
+            next_id=await collector.next_player(queue_id=450)
+            self.assertIn(next_id,{f"p{i}" for i in range(1,9)})
+            fake.get.side_effect=[["RU_153"]]
+            self.assertEqual(await collector.discover_matches(fake,"europe",next_id,queue_id=450),1)
+            async with self.sessions.begin() as db:
+                self.assertIsNotNone(await db.scalar(text("SELECT last_discovery_at FROM collector_aram_seed WHERE puuid=:p"),{"p":next_id}))
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_queue")),1)
+            removed=await erase({"puuid":next_id},True,self.sessions)
+            self.assertEqual(removed["collector_aram_seed"],1)
+            self.assertEqual(removed["collector_pending"],1)
+            async with self.sessions.begin() as db:
+                self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_aram_seed WHERE puuid=:p"),{"p":next_id}),0)
 
     async def test_independent_aram_modes_and_ranked_snapshots(self):
         if not self.admin:self.skipTest("PostgreSQL mode isolation")
@@ -1005,12 +1028,16 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([m["id"] for m in matches],["RU_1"])
         with patch.object(collector,"SessionLocal",self.sessions):
             self.assertEqual(await collector.patch_plan(450),(collector.ARAM_TARGET-1,[]))
-            self.assertEqual(await collector.patch_plan(2400),(collector.MAYHEM_TARGET-1,[]))
+            self.assertEqual(await collector.patch_plan(2400),(0,[]))
         c=httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test");self.clients.append(c)
         with patch.dict(os.environ,{"GAME_PROVIDER":"riot"}),patch.object(lol,"SessionLocal",self.sessions):
             for mode in ("ranked","aram","aram_mayhem"):
                 result=await c.get("/api/v1/lol/champions/tiers",params={"mode":mode})
                 self.assertEqual(result.status_code,200,result.text);self.assertEqual(result.json()["mode"],mode)
+                if mode=="aram_mayhem":
+                    self.assertEqual(result.json()["source"],"riot_unavailable")
+                    self.assertEqual(result.json()["tiers"],[])
+                    self.assertEqual(result.json()["matches_analyzed"],0)
             self.assertEqual((await c.get("/api/v1/lol/champions/tiers?mode=aram&rank=GOLD")).status_code,422)
             self.assertEqual((await c.get("/api/v1/lol/champions/tiers?mode=aram_mayhem&role=TOP")).status_code,422)
         with patch.dict(os.environ,{"GAME_PROVIDER":"demo"}):
