@@ -6,7 +6,8 @@ import s from './platform.module.css';
 export type BuildAssets={version?:string|null;items?:Record<string,{name:string}>;champions?:Record<string,string>;runes?:Record<string,{name:string;icon?:string}>;spells?:Record<string,{name:string;image?:{full:string}}>};
 type Stats={games:number;wins:number;win_rate:number;share:number};
 type TimelineStats={version:number;timeline_matches:number;starter_observations:number;core_observations:number;skill_observations:number;starters:(Stats&{item_ids:number[]})[];cores:(Stats&{item_ids:number[];optional:{slot:number;observations:number;items:(Stats&{item_id:number})[]}[]})[];skill_orders:(Stats&{slots:number[]})[]};
-type Builds={opponent:string;matchup_observations:number;matchup_win_rate:number|null;opponents:{champion:string;games:number;wins:number;win_rate:number}[];champion:string;platform:string;role:string;source:string;matches_analyzed:number;observations:number;rune_observations:number;spell_observations:number;timeline?:TimelineStats;patch:string;available_patches:string[];
+type Lane={role:string;lane_games:number;lane_win_rate:number|null;lane_gold_diff:number|null;lane_xp_diff:number|null;lane_cs_diff:number|null};
+type Builds={lane?:Lane[];opponent:string;matchup_observations:number;matchup_win_rate:number|null;opponents:{champion:string;games:number;wins:number;win_rate:number}[];champion:string;platform:string;role:string;source:string;matches_analyzed:number;observations:number;rune_observations:number;spell_observations:number;timeline?:TimelineStats;patch:string;available_patches:string[];
   items:(Stats&{item_id:number})[];sets:(Stats&{item_ids:number[]})[];runes:(Stats&{primary_style:number;secondary_style:number;primary_ids:number[];secondary_ids:number[];stat_ids:number[]})[];spells:(Stats&{spell_ids:number[]})[]};
 const buildRanks=[['ALL','Все ранги'],['EMERALD_PLUS','Изумруд+'],['DIAMOND_PLUS','Алмаз+'],['MASTER_PLUS','Мастер+'],['IRON','Железо'],['BRONZE','Бронза'],['SILVER','Серебро'],['GOLD','Золото'],['PLATINUM','Платина'],['EMERALD','Изумруд'],['DIAMOND','Алмаз'],['MASTER','Мастер'],['GRANDMASTER','Грандмастер'],['CHALLENGER','Претендент']];
 const defaults={champion:'Ahri',platform:'ru',role:'ALL',rank:'ALL',patch:'auto',opponent:''};
@@ -18,6 +19,11 @@ function Item({id,assets,kind='item'}:{id:number;assets?:BuildAssets;kind?:'item
   return <span className={s.equipmentItem} title={name}>{url&&!failed?<img src={url} alt="" onError={()=>setFailed(true)}/>:<span>{id}</span>}<small>{name}</small></span>;
 }
 function Metrics({r}:{r:Stats}){return <dl className={s.buildMetrics}><div><dt>Игры</dt><dd>{r.games}</dd></div><div><dt>Доля</dt><dd>{r.share}%</dd></div><div><dt>Винрейт</dt><dd>{r.win_rate}%</dd></div></dl>}
+const laneRoles:Record<string,string>={TOP:'Топ',JUNGLE:'Лес',MIDDLE:'Мид',BOTTOM:'Бот',UTILITY:'Поддержка'};
+const signed=(v:number|null)=>v==null?'—':(v>0?'+':'')+v.toLocaleString('ru-RU');
+function LanePanel({data}:{data:Builds}){
+  return <section className={s.panel+' '+s.section}><h2>Эффективность на линии · 15 мин</h2><p className={s.note}>Lane WR = доля матчей с преимуществом по золоту над соперником той же роли. Не показатель личного навыка. С учётом выбранного ранга, патча и соперника; отдельная выборка таймлайнов (минимум 30 игр).</p>{data.lane?.length?data.lane.map(row=><article key={row.role} className={s.buildRow}><div><strong>{laneRoles[row.role]||row.role}</strong><p className={s.note}>{row.lane_games.toLocaleString('ru-RU')} таймлайнов</p></div><dl className={s.buildMetrics}><div><dt>Lane WR</dt><dd>{row.lane_win_rate==null?'—':row.lane_win_rate+'%'}</dd></div><div><dt>Золото</dt><dd>{signed(row.lane_gold_diff)}</dd></div><div><dt>Опыт</dt><dd>{signed(row.lane_xp_diff)}</dd></div>{row.role!=='UTILITY'&&<div><dt>CS</dt><dd>{signed(row.lane_cs_diff)}</dd></div>}</dl></article>):<Empty>Нет измеренных таймлайнов для этого среза.</Empty>}</section>
+}
 const labelPatch=(p:string)=>p==='DEMO'?'Учебный':p==='unknown'?'Неизвестный':p;
 export function BuildsPage({assets}:{assets?:BuildAssets}) {
   const [query,setQuery]=useState(initial),[filtersOpen,setFiltersOpen]=useState(false);
@@ -38,6 +44,7 @@ export function BuildsPage({assets}:{assets?:BuildAssets}) {
         <dl className={s.meta}><div><dt>Патч выборки</dt><dd>{labelPatch(v.patch)}</dd></div><div><dt>Уникальные матчи с предметами</dt><dd>{v.matches_analyzed}</dd></div><div><dt>Наблюдения комплектов</dt><dd>{v.observations}</dd></div></dl>
           {v.observations<100&&<p className={s.note}>Небольшая выборка: показатели описательные, а не рекомендации. Нельзя считать набор оптимальным.</p>}
           {v.opponent&&<p className={s.note}>Матчап: {v.matchup_observations} наблюдений, побед {v.matchup_win_rate===null?"—":`${v.matchup_win_rate}%`}. Соперник определяется по единственной совпадающей официальной позиции в другой команде. Покупки учитываются только при наличии соответствующего матча и таймлайна.</p>}<p className={s.note}>До 600 сохранённых матчей выбранного патча; патчи не смешиваются. Предметы в конце игры без тринкета, не порядок покупок. {!patchAssets&&v.patch!=='DEMO'?'Изображения соответствующего патча недоступны; показаны идентификаторы.':''}</p></div>
+        {v.source!=='demo'&&<LanePanel data={v}/>}
         {v.observations===0?<Empty>Недостаточно сохранённых матчей с этим чемпионом, ролью и выбранным соперником. Попробуй другой фильтр.</Empty>:<>
         <div className={s.section}><h2>Наборы предметов</h2>{v.sets.map((r,i)=><article key={r.item_ids.join('-')} className={s.buildRow}><div><strong>Набор {i+1}</strong><div className={s.equipment}>{r.item_ids.map(id=><Item id={id} key={id} assets={patchAssets}/>)}</div></div><Metrics r={r}/></article>)}</div>
         <div className={s.section}><h2>Частота отдельных предметов</h2>{v.items.map(r=><article className={s.buildRow} key={r.item_id}><Item id={r.item_id} assets={patchAssets}/><Metrics r={r}/></article>)}</div></>}

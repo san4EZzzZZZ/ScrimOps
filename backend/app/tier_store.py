@@ -9,6 +9,7 @@ from app.tier_engine import (ROLES,RANKS,RANK_FILTERS,rank_members,ordered_patch
                              MIN_GAMES,RANK_WINDOW_MS,VERSION,QUEUES,UNRANKED_ROLE)
 from app.builds import unpack_archive
 from app.riot_policy import stored_identity_visible
+from app.lane_metrics import LANE_DDL,LANE_MIN_GAMES,lane_stats
 
 DDL=(
 """CREATE TABLE IF NOT EXISTS collector_rank_snapshots (
@@ -88,6 +89,7 @@ async def ensure_tier_tables(db):
     for statement in DDL:await db.execute(text(statement))
     for statement in MODE_DDL:await db.execute(text(statement))
     await ensure_aram_seed_table(db)
+    for statement in LANE_DDL:await db.execute(text(statement))
 
 
 def valid_match(match):
@@ -228,6 +230,16 @@ async def materialize(db,platform,patch,queue_id=420):
       count(DISTINCT o.match_id) FILTER(WHERE o.ranked_tier IN ('MASTER','GRANDMASTER','CHALLENGER')) AS master
       FROM tier_observation o JOIN tier_match m USING(platform,match_id) WHERE m.platform=:p AND m.patch=:patch AND m.queue_id=:queue AND m.eligible"""),params)).mappings().one()
     match_counts.update({"EMERALD_PLUS":group_counts["emerald"],"DIAMOND_PLUS":group_counts["diamond"],"MASTER_PLUS":group_counts["master"]})
+    lanes=[]
+    if queue_id==420:
+        lanes=(await db.execute(text("""SELECT o.ranked_tier,o.champion_id,o.role,
+            count(*) AS n,count(*) FILTER(WHERE l.gold_diff>0) AS w,
+            count(*) FILTER(WHERE l.gold_diff=0) AS ties,
+            sum(l.gold_diff) AS gold,sum(l.xp_diff) AS xp,sum(l.cs_diff) AS cs
+            FROM lane_observation l JOIN tier_observation o USING(platform,match_id,slot)
+            JOIN tier_match m USING(platform,match_id)
+            WHERE m.platform=:p AND m.patch=:patch AND m.queue_id=420 AND m.eligible
+            GROUP BY o.ranked_tier,o.champion_id,o.role"""),params)).mappings().all()
     snapshots=[]
     for rank in (RANK_FILTERS if queue_id==420 else ("ALL",)):
         combined={}
@@ -236,8 +248,17 @@ async def materialize(db,platform,patch,queue_id=420):
             key=(r["champion_id"],r["role"])
             entry=combined.setdefault(key,{"champion_id":r["champion_id"],"champion":r["champion"],"role":r["role"],"games":0,"wins":0})
             entry["games"]+=r["games"];entry["wins"]+=r["wins"]
+        if queue_id==420:
+            early={}
+            for r in lanes:
+                if rank!="ALL" and r["ranked_tier"] not in rank_members(rank):continue
+                values=early.setdefault((r["champion_id"],r["role"]),[0]*6)
+                for i,k in enumerate(("n","w","ties","gold","xp","cs")):values[i]+=int(r[k] or 0)
+            for key,entry in combined.items():
+                entry.update(lane_stats(*early.get(key,[0]*6),entry["role"]))
         public={"matches_analyzed":int(totals["matches"] if rank=="ALL" else match_counts.get(rank,0)),
                 "observations":sum(v["games"] for v in combined.values()),"min_games":MIN_GAMES,
+                "lane_min_games":LANE_MIN_GAMES if queue_id==420 else None,
                 "tiers":score_rows(combined.values(),bans=ban_map if rank=="ALL" else None,
                                    ban_sample=totals["ban_sample"] if rank=="ALL" else 0)}
         snapshots.append({**params,"rank":rank,"version":VERSION,"payload":json.dumps(public,ensure_ascii=False,separators=(",",":"))})
@@ -281,7 +302,9 @@ async def collector_coverage(db,platform):
             (payload->>'matches_analyzed')::bigint AS matches,
             (payload->>'observations')::bigint AS observations,
             jsonb_array_length(payload->'tiers') AS champion_roles,
-            (SELECT count(*) FROM jsonb_array_elements(payload->'tiers') entry WHERE entry->>'tier' IS NOT NULL) AS rated
+            (SELECT count(*) FROM jsonb_array_elements(payload->'tiers') entry WHERE entry->>'tier' IS NOT NULL) AS rated,
+            (SELECT COALESCE(sum((entry->>'lane_games')::bigint),0) FROM jsonb_array_elements(payload->'tiers') entry) AS lane_observations,
+            (SELECT count(*) FROM jsonb_array_elements(payload->'tiers') entry WHERE entry->>'lane_win_rate' IS NOT NULL) AS lane_rated
             FROM tier_snapshot WHERE platform=:p AND version=:v AND queue_id=:q AND patch=:patch"""),
             {"p":platform,"v":VERSION,"q":queue,"patch":patches[0]})).mappings().all()
         selected={row["rank_filter"]:row for row in rows}
@@ -291,6 +314,7 @@ async def collector_coverage(db,platform):
             return {k:int(row[k] or 0) for k in ("matches","observations","champion_roles","rated")}
         summary={"patch":patches[0],"updated_at":overall["generated_at"].isoformat(),**fields(overall)}
         if queue==420:
+            summary.update(lane_observations=int(overall["lane_observations"]),lane_rated=int(overall["lane_rated"]))
             # Exact ranks partition known observations. Combined rank filters
             # overlap and must never be counted a second time.
             counts={rank:fields(selected[rank]) for rank in RANKS if rank in selected}
@@ -314,6 +338,28 @@ async def read_tiers(db,platform,patch,rank,role,queue_id=420):
     result["tiers"]=[r for r in result["tiers"] if role=="ALL" or r["role"]==role]
     result["observations"]=sum(r["games"] for r in result["tiers"])
     return {**result,"patch":selected,"available_patches":available,"updated_at":row["generated_at"].isoformat() if row else None}
+
+async def champion_lane_stats(db,platform,patch,rank,champion,role,opponent=""):
+    """Same role, patch and observed rank as tiers; optional actual opponent."""
+    if not await db.scalar(text("SELECT to_regclass('lane_observation') IS NOT NULL")):return []
+    rows=(await db.execute(text("""SELECT o.role,count(*) AS n,
+        count(*) FILTER(WHERE l.gold_diff>0) AS w,count(*) FILTER(WHERE l.gold_diff=0) AS ties,
+        sum(l.gold_diff) AS gold,sum(l.xp_diff) AS xp,sum(l.cs_diff) AS cs
+        FROM tier_observation o JOIN lane_observation l USING(platform,match_id,slot)
+        JOIN tier_match m USING(platform,match_id)
+        WHERE m.platform=:p AND m.patch=:patch AND m.queue_id=420 AND m.eligible
+            AND lower(o.champion)=lower(:champion)
+            AND (:role='ALL' OR o.role=:role)
+            AND (:rank='ALL' OR o.ranked_tier=ANY(CAST(:ranks AS text[])))
+            AND (:opponent='' OR EXISTS(SELECT 1 FROM lane_observation el
+                JOIN tier_observation e USING(platform,match_id,slot)
+                WHERE e.platform=o.platform AND e.match_id=o.match_id
+                AND e.role=o.role AND e.slot<>o.slot AND lower(e.champion)=lower(:opponent)))
+        GROUP BY o.role ORDER BY o.role"""),
+        {"p":platform,"patch":patch,"rank":rank,"ranks":list(rank_members(rank)),
+         "champion":champion,"role":role,"opponent":opponent})).mappings().all()
+    return [{"role":r["role"],**lane_stats(*(int(r[k] or 0) for k in ("n","w","ties","gold","xp","cs")),r["role"])} for r in rows]
+
 
 async def indexed_build_matches(db,platform,patch,rank,champion,role,limit=600):
     """Bounded archive payloads, selected by indexed participant rows."""

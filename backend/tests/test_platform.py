@@ -820,7 +820,7 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
             # Simulate a legacy queue without new scheduling columns.
             await db.execute(text("CREATE TABLE collector_queue (platform TEXT NOT NULL, puuid TEXT NOT NULL, processed_at TIMESTAMPTZ, added_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(platform,puuid))"))
             await db.execute(text("INSERT INTO collector_queue (platform,puuid) VALUES ('ru','old-seed')"))
-        with patch.multiple(collector,SessionLocal=self.sessions,PLATFORM="ru",DAILY_REQUESTS=3,MATCH_TARGET=1,MAX_PATCH_MATCHES=1,MAX_PLAYERS=2,TIMELINE_PERCENT=0,save_players=AsyncMock()):
+        with patch.multiple(collector,SessionLocal=self.sessions,PLATFORM="ru",DAILY_REQUESTS=3,MATCH_TARGET=1,MAX_PATCH_MATCHES=1,MAX_PLAYERS=2,TIMELINE_PERCENT=0,LANE_TIMELINE_PERCENT=0,save_players=AsyncMock()):
             await collector.init_policy();await collector.init_policy()
             await collector.set_state("starting")
             slots=await asyncio.gather(*[collector.reserve_request() for _ in range(8)])
@@ -991,7 +991,7 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         from app.riot_erasure import erase
         from unittest.mock import AsyncMock
         stamp=int(datetime.now(timezone.utc).timestamp()*1000)
-        with patch.multiple(collector,SessionLocal=self.sessions,PLATFORM="ru",TIMELINE_PERCENT=0,ARAM_MAX_PLAYERS=9):
+        with patch.multiple(collector,SessionLocal=self.sessions,PLATFORM="ru",TIMELINE_PERCENT=0,LANE_TIMELINE_PERCENT=0,ARAM_MAX_PLAYERS=9):
             await collector.init_policy()
             await collector.set_state("starting")
             async with self.sessions.begin() as db:
@@ -1157,6 +1157,66 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
             result=(await c.get("/api/v1/lol/champions/tiers?mode=aram_mayhem")).json()
             self.assertTrue(result["synthetic"]);self.assertEqual(result["source"],"demo")
             self.assertTrue(all(x["role"]=="ARAM" for x in result["tiers"]))
+
+    async def test_lane_metrics_live_snapshot_backfill_and_erasure(self):
+        if not self.admin:self.skipTest("PostgreSQL lane integration")
+        from app import collector,lol
+        from app.lane_metrics import decode_lane,store_lane_sample,LANE_BUCKET_SQL
+        from app.purchase_features import sampled
+        from app.tier_store import ensure_tier_tables,store_rank_page,project_match,refresh_platform,read_tiers,champion_lane_stats,collector_coverage
+        from test_lane_metrics import fixture
+        from unittest.mock import AsyncMock
+        import json
+        stamp=int(datetime.now(timezone.utc).timestamp()*1000)
+        fake=AsyncMock()
+        async with self.sessions.begin() as db:
+            await lol.ensure_collector_tables(db);await ensure_tier_tables(db)
+            await store_rank_page(db,"ru",[{"puuid":"fixture-0"}],"GOLD","I",stamp)
+            for i in range(31):
+                mid=f"RU_{3000+i}"
+                match,timeline=fixture(mid);match["started_at"]=stamp+i
+                payload,stats=lol.pack_collector_match(match)
+                await db.execute(text("INSERT INTO collector_match_archive(platform,match_id,payload,stats) VALUES ('ru',:id,:payload,CAST(:stats AS jsonb))"),{"id":mid,"payload":payload,"stats":json.dumps(stats)})
+                self.assertTrue(await project_match(db,"ru",mid,match))
+                bucket=await db.scalar(text(f"SELECT {LANE_BUCKET_SQL} FROM tier_match m WHERE m.match_id=:mid"),{"mid":mid})
+                self.assertEqual(bucket<15,sampled(mid,15))
+                if i<30:
+                    self.assertEqual(await store_lane_sample(db,"ru",mid,decode_lane(match,timeline)),10)
+                    self.assertEqual(await store_lane_sample(db,"ru",mid,decode_lane(match,timeline)),0)
+            await refresh_platform(db,"ru")
+            tiers=await read_tiers(db,"ru","16.24","GOLD","TOP")
+            row=tiers["tiers"][0]
+            self.assertEqual(row["games"],31)
+            self.assertEqual(row["lane_games"],30)
+            self.assertEqual(row["lane_win_rate"],100)
+            self.assertEqual(row["lane_gold_diff"],300)
+            self.assertIsNone(row["tier"]) # Existing tier threshold is not changed.
+            lane=await champion_lane_stats(db,"ru","16.24","GOLD","Champion0","TOP","Champion5")
+            self.assertEqual(lane[0]["lane_games"],30)
+            self.assertEqual(await champion_lane_stats(db,"ru","16.24","GOLD","Champion0","TOP","Champion6"),[])
+            coverage=await collector_coverage(db,"ru")
+            self.assertEqual(coverage["ranked"]["lane_observations"],300)
+            self.assertEqual(coverage["ranked"]["lane_rated"],10)
+        fake.get.return_value=fixture("RU_3030")[1]
+        with patch.multiple(collector,SessionLocal=self.sessions,PLATFORM="ru",LANE_TIMELINE_PERCENT=100,LANE_BACKFILL_SECONDS=180,
+                            is_suppressed=AsyncMock(return_value=False)):
+            self.assertTrue(await collector.backfill_lane(fake,"europe"))
+            self.assertFalse(await collector.backfill_lane(fake,"europe"))
+        fake.get.assert_awaited_once()
+        async with self.sessions.begin() as db:
+            await refresh_platform(db,"ru")
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM lane_observation")),310)
+        with patch.dict(os.environ,{"GAME_PROVIDER":"riot"}),patch.object(lol,"SessionLocal",self.sessions):
+            state=await lol.collector_status(lol.Platform.ru)
+            self.assertEqual(state["coverage"]["ranked"]["lane_observations"],310)
+            client=httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test");self.clients.append(client)
+            result=await client.get("/api/v1/lol/champions/builds?champion=Champion0&role=TOP&rank=GOLD&opponent=Champion5&patch=16.24")
+            self.assertEqual(result.status_code,200,result.text)
+            self.assertEqual(result.json()["lane"][0]["lane_games"],31)
+        async with self.sessions.begin() as db:
+            await db.execute(text("DELETE FROM collector_match_archive WHERE platform='ru' AND match_id='RU_3030'"))
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM lane_observation")),300)
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM lane_match_sample")),30)
 
     async def test_sampled_timeline_feature_ingestion_and_build_api(self):
         if not self.admin:self.skipTest("PostgreSQL timeline integration")

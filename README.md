@@ -73,6 +73,7 @@ docker compose ps
 | RIOT_SHARED_INTERVAL_SECONDS | Общая пауза API и worker на широкую routing-группу (1,3 с); ускорять только с одобренным Production Key и измеренными квотами |
 | COLLECTOR_PLATFORM, COLLECTOR_PLATFORMS | Один сервер или список через запятую (например, ru,euw,na); сервера одной routing-группы делят бюджет |
 | COLLECTOR_DELAY_SECONDS | Дополнительная задержка worker; общий gate действует обязательно даже при 0 |
+| COLLECTOR_LANE_TIMELINE_PERCENT, COLLECTOR_LANE_BACKFILL_SECONDS | 15% новых Ranked-таймлайнов для Lane WR; добор старых раз в 180 с (0 отключает) |
 | COLLECTOR_TIMELINE_PERCENT | Детерминированная доля новых матчей для анализа покупок (5% по умолчанию) |
 | COLLECTOR_MAX_PLAYERS, COLLECTOR_MATCH_TARGET, COLLECTOR_MAX_MATCHES_PER_PATCH | Очередь 5000 игроков на сервер; базовая цель 50 000 матчей и верхняя граница добора 150 000 на патч |
 | COLLECTOR_RANK_OBSERVATIONS, COLLECTOR_HIGH_RANK_OBSERVATIONS | Цели рангового покрытия после базовой цели (10 000/3000 наблюдений) |

@@ -619,7 +619,7 @@ async def champion_builds(champion: str=Query(min_length=1,max_length=40),
                           role: str=Query("ALL",pattern="^(ALL|TOP|JUNGLE|MIDDLE|BOTTOM|UTILITY)$"),patch:str=Query("auto",pattern=PATCH_PATTERN),opponent:str=Query("",max_length=40),rank:str=Query("ALL",pattern="^(ALL|IRON|BRONZE|SILVER|GOLD|PLATINUM|EMERALD|DIAMOND|MASTER|GRANDMASTER|CHALLENGER|EMERALD_PLUS|DIAMOND_PLUS|MASTER_PLUS)$")):
     from app.builds import summarize,unpack_archive,matchup_timelines
     from app.purchase_features import aggregate_features,PARSER_VERSION
-    from app.tier_store import indexed_build_matches
+    from app.tier_store import indexed_build_matches,champion_lane_stats
     from app.tier_engine import rank_members,RANKS
     champion=champion.strip();opponent=opponent.strip()
     if not champion:raise HTTPException(422,"Укажите чемпиона")
@@ -648,6 +648,7 @@ async def champion_builds(champion: str=Query(min_length=1,max_length=40),
                 if available or rank!="ALL":
                     return {"champion":champion,"platform":platform.value,"role":role,"rank":rank,"opponent":opponent,
                             "source":"stored_matches","patch":selected,"available_patches":available,
+                            "lane":await champion_lane_stats(session,platform.value,selected,rank,champion,role,opponent),
                             **summarize(selected_matches,champion,role,opponent,slots),
                             "timeline":aggregate_features(matchup_timelines(selected_matches,features,champion,role,opponent),champion,role)}
             if rank!="ALL":

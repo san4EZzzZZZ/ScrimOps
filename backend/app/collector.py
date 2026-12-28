@@ -28,6 +28,8 @@ from app.riot_gate import route_group
 from app.purchase_features import sampled,parse_timeline,PARSER_VERSION
 from app.riot_gate import wait_for_slot,record_retry,retry_seconds,GateBusy,GateUnavailable,observe_limits
 from app.arena_discovery import ArenaProbe,ensure_arena_tables,ENABLED as ARENA_ENABLED,INTERVAL as ARENA_INTERVAL
+from app.lane_metrics import decode_lane,store_lane_sample,LANE_BUCKET_SQL
+from app.builds import unpack_archive
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -62,6 +64,8 @@ RANK_TARGET=max(0,int(os.getenv("COLLECTOR_RANK_OBSERVATIONS","10000")))
 HIGH_RANK_TARGET=max(0,int(os.getenv("COLLECTOR_HIGH_RANK_OBSERVATIONS","3000")))
 DAILY_REQUESTS = max(1,int(os.getenv("COLLECTOR_DAILY_REQUESTS","50000")))
 TIMELINE_PERCENT=max(0,min(100,int(os.getenv("COLLECTOR_TIMELINE_PERCENT","5"))))
+LANE_TIMELINE_PERCENT=max(0,min(100,int(os.getenv("COLLECTOR_LANE_TIMELINE_PERCENT","15"))))
+LANE_BACKFILL_SECONDS=max(0,int(os.getenv("COLLECTOR_LANE_BACKFILL_SECONDS","180")))
 _items_cache={}
 
 async def patch_items(version):
@@ -83,20 +87,61 @@ async def patch_items(version):
         log.warning("Patch item resources unavailable; skipping timeline for this patch")
     _items_cache[patch]=(time.monotonic(),result);return result
 
-async def collect_timeline(riot,routing,match_id,info):
-    if info.get("queueId")!=420 or not sampled(match_id,TIMELINE_PERCENT):return
-    patch=normalize_patch(info.get("gameVersion"));items=await patch_items(info.get("gameVersion"))
-    if not items or not isinstance(info.get("gameStartTimestamp"),int):return
+async def collect_timeline(riot,routing,match_id,info,normalized=None):
+    if info.get("queueId")!=420:return
+    purchase=sampled(match_id,TIMELINE_PERCENT)
+    # A shared deterministic hash makes the two samples nested, so a match
+    # selected by both modules consumes just one timeline request.
+    lane=normalized is not None and normalized.get("duration_seconds",0)>=900 and sampled(match_id,LANE_TIMELINE_PERCENT)
+    if not purchase and not lane:return
+    patch=normalize_patch(info.get("gameVersion"))
+    items=await patch_items(info.get("gameVersion")) if purchase else None
+    if not lane and (not items or not isinstance(info.get("gameStartTimestamp"),int)):return
     try:
         timeline=await riot.get(routing,f"/lol/match/v5/matches/{quote(match_id,safe='')}/timeline")
-        features=parse_timeline(info,timeline,items)
-        if features:
+        if lane:
+            rows=decode_lane(normalized,timeline)
+            async with SessionLocal.begin() as session:
+                await store_lane_sample(session,PLATFORM,match_id,rows)
+        features=parse_timeline(info,timeline,items) if purchase and items else []
+        if features and isinstance(info.get("gameStartTimestamp"),int):
             async with SessionLocal.begin() as session:
                 await session.execute(text("""INSERT INTO collector_timeline_features(platform,match_id,patch,started_at,parser_version,features)
                     VALUES (:p,:id,:patch,:started,:version,CAST(:features AS jsonb)) ON CONFLICT(platform,match_id) DO UPDATE SET patch=EXCLUDED.patch,started_at=EXCLUDED.started_at,parser_version=EXCLUDED.parser_version,features=EXCLUDED.features,collected_at=now()"""),
                     {"p":PLATFORM,"id":match_id,"patch":patch,"started":info["gameStartTimestamp"],"version":PARSER_VERSION,"features":json.dumps(features,ensure_ascii=False,separators=(",",":"))})
     except (httpx.HTTPError,ValueError,TypeError,KeyError,AttributeError):
         log.warning("Optional timeline could not be processed")
+
+
+async def backfill_lane(riot,routing):
+    """At most one historical timeline per invocation, same regional budget.
+
+    Old purchase features do not contain the 15-minute frame; fetch only
+    a deterministic sample of the latest observed patch. Never guess.
+    """
+    if not LANE_TIMELINE_PERCENT or not LANE_BACKFILL_SECONDS:return False
+    async with SessionLocal() as db:
+        patches=await available_patches(db,PLATFORM,420)
+        if not patches:return False
+        row=(await db.execute(text(f"""SELECT m.match_id,a.payload FROM tier_match m
+            JOIN collector_match_archive a USING(platform,match_id)
+            WHERE m.platform=:p AND m.queue_id=420 AND m.patch=:patch AND m.eligible
+            AND CASE WHEN jsonb_typeof(a.stats->'duration_seconds')='number'
+                THEN (a.stats->>'duration_seconds')::numeric>=900 ELSE false END
+            AND {LANE_BUCKET_SQL}<:percent
+            AND NOT EXISTS(SELECT 1 FROM lane_match_sample l WHERE l.platform=m.platform AND l.match_id=m.match_id)
+            ORDER BY m.started_at DESC,m.match_id LIMIT 1"""),
+            {"p":PLATFORM,"patch":patches[0],"percent":LANE_TIMELINE_PERCENT})).mappings().first()
+    if not row:return False
+    mid=row["match_id"];match=unpack_archive(bytes(row["payload"]))
+    shard=PLATFORMS[PLATFORM][0].upper()+"_"
+    if not match or not re.fullmatch(re.escape(shard)+r"[0-9]{1,20}",mid) or await is_suppressed(document_fingerprints(match),SessionLocal):
+        async with SessionLocal.begin() as db:await store_lane_sample(db,PLATFORM,mid,[])
+        return False
+    timeline=await riot.get(routing,f"/lol/match/v5/matches/{quote(mid,safe='')}/timeline")
+    async with SessionLocal.begin() as db:
+        await store_lane_sample(db,PLATFORM,mid,decode_lane(match,timeline))
+    return True
 
 
 def cooldown_days(empty_scans):
@@ -456,7 +501,7 @@ async def drain_pending(riot,routing,remaining,limit=25,latest_first=False,queue
                 if eligible and queue_id==450:await add_aram_seeds(db,normalized)
                 new=True;remaining-=1
             await db.execute(text("DELETE FROM collector_pending WHERE platform=:p AND match_id=:id"),{"p":PLATFORM,"id":mid})
-        if new:await collect_timeline(riot,routing,mid,info)
+        if new:await collect_timeline(riot,routing,mid,info,normalized)
     return remaining
 
 
@@ -509,6 +554,7 @@ async def run_worker():
             riot=RiotCollector(client)
             arena=ArenaProbe(SessionLocal,PLATFORM,shard,routing,client,reserve_request) if ARENA_ENABLED else None
             next_arena=0.0
+            next_lane=time.monotonic()+LANE_BACKFILL_SECONDS
             processed=DISCOVERY_EVERY
             last_probe={q:0.0 for q in ACTIVE_QUEUES}
             # Independent active modes share the existing single regional quota.
@@ -523,6 +569,11 @@ async def run_worker():
                         try:await arena.step()
                         except asyncio.CancelledError:raise
                         except Exception as exc:log.warning("Optional Arena probe delayed: %s",type(exc).__name__)
+                    if queue_id==420 and LANE_BACKFILL_SECONDS and LANE_TIMELINE_PERCENT and time.monotonic()>=next_lane:
+                        next_lane=time.monotonic()+LANE_BACKFILL_SECONDS
+                        try:await backfill_lane(riot,routing)
+                        except asyncio.CancelledError:raise
+                        except Exception as exc:log.warning("Optional lane backfill delayed: %s",type(exc).__name__)
                     remaining,priority=await patch_plan(queue_id)
                     if rank_page_due(processed,queue_id,remaining,time.monotonic(),next_rank_refresh):
                         await seed_players(riot,shard);processed=0
