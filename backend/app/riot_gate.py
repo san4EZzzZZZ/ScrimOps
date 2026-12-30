@@ -2,7 +2,7 @@
 
 Every request uses its broad routing cluster slot; no key is persisted. A Riot 429 pauses that cluster; key rejection pauses the whole deployment. This is a conservative floor, not a complete per-method
 quota implementation or a substitute for approved Riot limits. Learned
-application and endpoint spacing can only slow requests further.
+application and endpoint spacing respect advertised floors and can cautiously recover additional backoff.
 """
 import asyncio
 import math
@@ -11,6 +11,7 @@ import re
 import time
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from app.riot_pacing import Pace, next_pace
 
 
 class GateBusy(Exception):
@@ -80,7 +81,7 @@ def limit_type(headers):
 
 async def _pace_rows(db,group,method):
     rows=(await db.execute(text("""SELECT method,spacing,last_at FROM riot_method_pace
-        WHERE region=:r AND method IN ('application',:m) ORDER BY method FOR UPDATE"""),
+        WHERE region=:r AND method IN ('application',:m) ORDER BY CASE WHEN method='application' THEN 0 ELSE 1 END,method FOR UPDATE"""),
         {"r":group,"m":method})).all()
     return rows
 
@@ -171,10 +172,10 @@ def observed_cooldown(headers):
 
 
 async def observe_limits(sessions,headers,host=None,method=None,status=None):
-    """Keep the original conservative cluster cooldown, plus learned pacing.
+    """Respect every advertised quota, regional Retry-After and shared floor.
 
-    Every 429 still pauses the entire routing group for Retry-After. Learning
-    only increases spacing; it never creates another quota or reduces waits.
+    Only additional adaptive spacing may decay, after a long, unsaturated 2xx
+    streak. Counters and timing are transactionally persisted across workers.
     """
     seconds=observed_cooldown(headers)
     if seconds:await record_retry(sessions,seconds,host=host)
@@ -186,33 +187,48 @@ async def observe_limits(sessions,headers,host=None,method=None,status=None):
     if limited: # Persist immediately even if the telemetry write fails.
         await record_retry(sessions,retry,host=host)
     if group=="global":return
+    pressure=limited or seconds>0
+    clean=status is not None and 200<=status<300 and not pressure
+    app_learned=limit_spacing(headers,"X-App-Rate-Limit")
     try:
         async with sessions.begin() as db:
+            # Both rows are always locked in the same order as reserve_slot.
             for name,stem in (("application","X-App-Rate-Limit"),(method,"X-Method-Rate-Limit")):
-                # The 429 header distinguishes application from method. A
-                # service/unknown limit is conservatively learned on this method
-                # while the full regional Retry-After still applies.
                 adaptive=limited and ((kind=="application") == (name=="application"))
                 learned=limit_spacing(headers,stem)
-                await db.execute(text("""INSERT INTO riot_method_pace
-                  (region,method,spacing,responses,limited,last_limit_type,retry_after)
-                  VALUES (:r,:m,:spacing,:responses,:limited,:kind,:retry)
-                  ON CONFLICT(region,method) DO UPDATE SET
-                    spacing=GREATEST(riot_method_pace.spacing,EXCLUDED.spacing,
-                      CASE WHEN :adapt THEN LEAST(10.0,GREATEST(:floor,riot_method_pace.spacing)*1.15) ELSE 0 END),
-                    responses=riot_method_pace.responses+EXCLUDED.responses,
-                    limited=riot_method_pace.limited+EXCLUDED.limited,
-                    last_limit_type=COALESCE(EXCLUDED.last_limit_type,riot_method_pace.last_limit_type),
-                    retry_after=COALESCE(EXCLUDED.retry_after,riot_method_pace.retry_after)"""),
-                    {"r":group,"m":name,"spacing":max(learned,min(10.0,interval_seconds()*1.15) if adaptive else 0.0),
-                     "responses":1 if name==method else 0,"limited":1 if name==method and limited else 0,
-                     "kind":kind if name==method and limited else None,"retry":retry if name==method else None,
-                     "adapt":adaptive,"floor":interval_seconds()})
+                await db.execute(text("""INSERT INTO riot_method_pace(region,method)
+                    VALUES (:r,:m) ON CONFLICT DO NOTHING"""), {"r":group,"m":name})
+                row=(await db.execute(text("""SELECT spacing,advertised_spacing,clean_successes,
+                    last_pressure_at,last_recovery_at,last_limit_type
+                    FROM riot_method_pace WHERE region=:r AND method=:m FOR UPDATE"""),
+                    {"r":group,"m":name})).mappings().one()
+                now=float(await db.scalar(text("SELECT EXTRACT(EPOCH FROM clock_timestamp())")))
+                previous=Pace(float(row["spacing"]),float(row["advertised_spacing"]),
+                              int(row["clean_successes"]),float(row["last_pressure_at"]),float(row["last_recovery_at"]))
+                uncertain=(kind in ("unknown","service") if limited else row["last_limit_type"] in ("unknown","service"))
+                updated=next_pace(previous,now=now,floor=interval_seconds(),learned=learned,
+                                  clean=clean,pressure=pressure,adaptive=adaptive,uncertain=uncertain,
+                                  allow_unadvertised_recovery=name!="application" and app_learned>0)
+                await db.execute(text("""UPDATE riot_method_pace SET
+                    spacing=:spacing,advertised_spacing=:advertised,clean_successes=:clean,
+                    last_pressure_at=:pressure,last_recovery_at=:recovery,
+                    responses=responses+:responses,limited=limited+:limited,
+                    last_limit_type=COALESCE(:kind,last_limit_type),
+                    retry_after=COALESCE(:retry,retry_after)
+                    WHERE region=:r AND method=:m"""), {
+                    "r":group,"m":name,"spacing":updated.spacing,"advertised":updated.advertised,
+                    "clean":updated.clean_successes,"pressure":updated.last_pressure_at,"recovery":updated.last_recovery_at,
+                    "responses":1 if name==method else 0,"limited":1 if name==method and limited else 0,
+                    "kind":kind if limited else None,"retry":retry if name==method else None})
     except (SQLAlchemyError,OSError) as exc:raise GateUnavailable() from exc
 
 
 async def pace_diagnostics(db,host):
     rows=await db.execute(text("""SELECT method,round(spacing::numeric,3) AS spacing_seconds,
-       responses,limited AS http_429,last_limit_type,retry_after
+       round(advertised_spacing::numeric,3) AS advertised_spacing_seconds,
+       responses,limited AS http_429,last_limit_type,retry_after,clean_successes,
+       CASE WHEN last_pressure_at>0 THEN GREATEST(0,CAST(EXTRACT(EPOCH FROM clock_timestamp())-last_pressure_at AS BIGINT)) END AS last_pressure_seconds_ago,
+       CASE WHEN last_recovery_at>0 THEN GREATEST(0,CAST(EXTRACT(EPOCH FROM clock_timestamp())-last_recovery_at AS BIGINT)) END AS last_recovery_seconds_ago
        FROM riot_method_pace WHERE region=:r ORDER BY method"""),{"r":route_group(host)})
-    return [{**dict(row),"spacing_seconds":float(row["spacing_seconds"])} for row in rows.mappings()]
+    return [{**dict(row),"spacing_seconds":float(row["spacing_seconds"]),
+             "advertised_spacing_seconds":float(row["advertised_spacing_seconds"])} for row in rows.mappings()]

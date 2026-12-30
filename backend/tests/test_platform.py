@@ -121,6 +121,35 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(d2["application"]["spacing_seconds"],d["application"]["spacing_seconds"])
         self.assertGreater(await reserve_slot(self.sessions,spacing=0.01,host="ru",method="match_list"),4)
 
+    async def test_method_recovery_keeps_confirmed_floor_and_shared_cooldown(self):
+        if not self.admin:self.skipTest("PostgreSQL pacing recovery integration")
+        from app.riot_gate import reserve_slot,observe_limits,pace_diagnostics
+        method="match_detail"
+        await reserve_slot(self.sessions,spacing=0.01,host="europe",method=method)
+        async with self.sessions.begin() as db:
+            await db.execute(text("""UPDATE riot_method_pace SET spacing=10,advertised_spacing=2.1,
+                clean_successes=119,last_pressure_at=EXTRACT(EPOCH FROM clock_timestamp())-7200,
+                last_recovery_at=EXTRACT(EPOCH FROM clock_timestamp())-7200,last_limit_type='unknown'
+                WHERE region='europe' AND method=:m"""), {"m":method})
+        headers=httpx.Headers({"X-App-Rate-Limit":"100:120","X-Method-Rate-Limit":"30:60"})
+        await observe_limits(self.sessions,headers,host="europe",method=method,status=200)
+        async with self.sessions() as db:
+            d={row["method"]:row for row in await pace_diagnostics(db,"ru")}
+        self.assertEqual(d[method]["spacing_seconds"],9)
+        self.assertEqual(d[method]["advertised_spacing_seconds"],2.1)
+        self.assertEqual(d[method]["clean_successes"],0)
+        self.assertLess(d[method]["last_recovery_seconds_ago"],5)
+        await observe_limits(self.sessions,httpx.Headers({"Retry-After":"6"}),host="europe",method=method,status=429)
+        self.assertGreater(await reserve_slot(self.sessions,spacing=0.01,host="ru",method="match_list"),5)
+        async with self.sessions() as db:
+            d2={row["method"]:row for row in await pace_diagnostics(db,"ru")}
+        self.assertEqual(d2[method]["spacing_seconds"],10)
+        self.assertEqual(d2[method]["clean_successes"],0)
+        self.assertEqual(d2[method]["http_429"],1)
+        self.assertEqual(d2[method]["last_limit_type"],"unknown")
+        self.assertEqual(d2[method]["retry_after"],6)
+        self.assertLess(d2[method]["last_pressure_seconds_ago"],5)
+
     async def test_accounts_sessions_and_security(self):
         c,u=await self.client("Raven")
         self.assertEqual((await c.get("/api/v1/auth/me")).json()["id"],u["id"])

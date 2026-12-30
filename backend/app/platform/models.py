@@ -442,3 +442,7 @@ class RiotMethodPace(Base):
     limited: Mapped[int]=mapped_column(Integer,nullable=False,server_default="0")
     last_limit_type: Mapped[str|None]=mapped_column(String(16),nullable=True)
     retry_after: Mapped[int|None]=mapped_column(Integer,nullable=True)
+    advertised_spacing: Mapped[float]=mapped_column(Float,nullable=False,server_default="0")
+    clean_successes: Mapped[int]=mapped_column(Integer,nullable=False,server_default="0")
+    last_pressure_at: Mapped[float]=mapped_column(Float,nullable=False,server_default="0")
+    last_recovery_at: Mapped[float]=mapped_column(Float,nullable=False,server_default="0")
