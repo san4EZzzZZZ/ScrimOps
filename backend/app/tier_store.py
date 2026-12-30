@@ -9,6 +9,7 @@ from app.tier_engine import (ROLES,RANKS,RANK_FILTERS,rank_members,ordered_patch
                              MIN_GAMES,RANK_WINDOW_MS,VERSION,QUEUES,UNRANKED_ROLE)
 from app.builds import unpack_archive
 from app.riot_policy import stored_identity_visible
+from app.rank_season import same_rank_season_sql
 from app.lane_metrics import LANE_DDL,LANE_MIN_GAMES,lane_stats
 
 DDL=(
@@ -145,12 +146,14 @@ async def project_match(db,platform,match_id,match):
     if values:
         await db.execute(text("""INSERT INTO tier_observation(platform,match_id,slot,puuid,champion_id,champion,role,win)
           VALUES (:p,:id,:slot,:puuid,:cid,:champ,:role,:win) ON CONFLICT DO NOTHING"""),values)
-        if queue==420:await db.execute(text("""UPDATE tier_observation o SET ranked_tier=r.tier,rank_distance=abs(r.observed_at-:stamp)
+        if queue==420:await db.execute(text(f"""UPDATE tier_observation o SET ranked_tier=r.tier,rank_distance=abs(r.observed_at-:stamp)
           FROM collector_rank_snapshots r
           WHERE o.platform=:p AND o.match_id=:id AND r.platform=o.platform AND r.puuid=o.puuid
             AND r.observed_at BETWEEN :lo AND :hi
+            AND {same_rank_season_sql(":stamp","r.observed_at")}
             AND NOT EXISTS (SELECT 1 FROM collector_rank_snapshots closer WHERE closer.platform=r.platform AND closer.puuid=r.puuid
-              AND closer.observed_at BETWEEN :lo AND :hi AND
+              AND closer.observed_at BETWEEN :lo AND :hi
+              AND {same_rank_season_sql(":stamp","closer.observed_at")} AND
               (abs(closer.observed_at-:stamp),closer.observed_at)<(abs(r.observed_at-:stamp),r.observed_at))"""),
           {"p":platform,"id":match_id,"stamp":stamp,"lo":stamp-RANK_WINDOW_MS,"hi":stamp+RANK_WINDOW_MS})
     return bool(values)
@@ -176,11 +179,12 @@ async def store_rank_page(db,platform,players,tier,division,stamp):
     # Enrich already ingested games only if this factual observation is closer.
     for start in range(0,len(values),500):
         pids=[v["puuid"] for v in values[start:start+500]]
-        changed=await db.execute(text("""UPDATE tier_observation o SET ranked_tier=r.tier,rank_distance=abs(r.observed_at-m.started_at)
+        changed=await db.execute(text(f"""UPDATE tier_observation o SET ranked_tier=r.tier,rank_distance=abs(r.observed_at-m.started_at)
            FROM tier_match m, collector_rank_snapshots r
            WHERE o.platform=:p AND o.platform=m.platform AND o.match_id=m.match_id AND o.puuid=ANY(CAST(:ids AS text[]))
               AND m.queue_id=420 AND r.platform=o.platform AND r.puuid=o.puuid AND r.day=:day
               AND abs(r.observed_at-m.started_at)<=:window
+              AND {same_rank_season_sql("m.started_at","r.observed_at")}
               AND (o.rank_distance IS NULL OR abs(r.observed_at-m.started_at)<o.rank_distance) RETURNING m.patch"""),
            {"p":platform,"ids":pids,"day":stamp//21600000,"window":RANK_WINDOW_MS})
         dirty=set(changed.scalars().all())

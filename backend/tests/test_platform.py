@@ -1017,6 +1017,87 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await db.scalar(text("SELECT count(*) FROM tier_snapshot")),0)
             self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_rank_snapshots WHERE puuid='gold'")),0)
 
+    async def test_rank_season_guard_projection_backfill_and_upgrade(self):
+        if not self.admin:self.skipTest("PostgreSQL rank-season isolation")
+        import importlib.util
+        import json
+        from pathlib import Path
+        from alembic.migration import MigrationContext
+        from alembic.operations import Operations
+        from app import lol
+        from app.rank_season import RANK_RESET_GUARD_FROM as before,RANK_RESET_GUARD_UNTIL as after
+        from app.tier_store import (ensure_tier_tables,store_rank_page,project_match,
+                                    refresh_platform,read_tiers)
+        hour=3600000
+        async def rank(db,pid,tier,stamp):
+            await store_rank_page(db,"ru",[{"puuid":pid}],tier,"IV",stamp)
+        async def match(db,mid,pid,stamp,patch):
+            row={"id":mid,"game_version":patch,"queue_id":420,"duration_seconds":1800,
+                 "started_at":stamp,"participants":[{"puuid":pid,"identity_visible":True,
+                 "champion_id":26,"champion":"Zilean","role":"UTILITY","win":True}]}
+            payload,stats=lol.pack_collector_match(row)
+            await db.execute(text("""INSERT INTO collector_match_archive(platform,match_id,payload,stats)
+                VALUES ('ru',:id,:payload,CAST(:stats AS jsonb))"""),
+                {"id":mid,"payload":payload,"stats":json.dumps(stats)})
+            self.assertTrue(await project_match(db,"ru",mid,row))
+        async def ranks(db):
+            return dict((await db.execute(text("SELECT match_id,ranked_tier FROM tier_observation"))).all())
+        expected={"RU_pre":"DIAMOND","RU_post":"IRON","RU_ambiguous":None,
+                  "RU_late_old":"GOLD","RU_late_new":"BRONZE"}
+        async with self.sessions.begin() as db:
+            await lol.ensure_collector_tables(db);await ensure_tier_tables(db)
+            # Closer observations inside the uncertain window must not
+            # suppress the nearest valid observation on the correct side.
+            await rank(db,"pre","DIAMOND",before-8*hour)
+            await rank(db,"pre","IRON",before+hour)
+            await match(db,"RU_pre","pre",before-hour,"16.24.1")
+            await rank(db,"post","DIAMOND",after-hour)
+            await rank(db,"post","IRON",after+8*hour)
+            await match(db,"RU_post","post",after+hour,"17.1.1")
+            await rank(db,"ambiguous","MASTER",before-2*hour)
+            await match(db,"RU_ambiguous","ambiguous",before,"16.24.1")
+            # Backfill after the match is already stored, including much
+            # closer but untrusted observations.
+            await match(db,"RU_late_old","late_old",before-hour,"16.24.1")
+            await rank(db,"late_old","IRON",before+hour)
+            self.assertIsNone((await ranks(db))["RU_late_old"])
+            await rank(db,"late_old","GOLD",before-8*hour)
+            await rank(db,"late_old","IRON",before+6*hour)
+            await match(db,"RU_late_new","late_new",after+hour,"17.1.1")
+            await rank(db,"late_new","MASTER",after-hour)
+            self.assertIsNone((await ranks(db))["RU_late_new"])
+            await rank(db,"late_new","BRONZE",after+8*hour)
+            await rank(db,"ambiguous","IRON",before+hour)
+            self.assertEqual(await ranks(db),expected)
+            await refresh_platform(db,"ru")
+            self.assertEqual((await read_tiers(db,"ru","16.24","ALL","ALL"))["observations"],3)
+            self.assertEqual((await read_tiers(db,"ru","16.24","IRON","ALL"))["observations"],0)
+            self.assertEqual((await read_tiers(db,"ru","17.1","IRON","ALL"))["observations"],1)
+            # Emulate an older binary having written incorrect rank associations.
+            await db.execute(text("""UPDATE tier_observation SET ranked_tier='MASTER',rank_distance=1
+                WHERE match_id IN ('RU_pre','RU_post','RU_ambiguous','RU_late_old','RU_late_new')"""))
+            await db.execute(text("""INSERT INTO tier_dirty(platform,patch)
+                VALUES ('ru','16.24'),('ru','17.1') ON CONFLICT DO NOTHING"""))
+            await refresh_platform(db,"ru")
+            self.assertEqual((await read_tiers(db,"ru","16.24","MASTER","ALL"))["observations"],3)
+            # Execute the real production migration using this test schema.
+            path=Path(__file__).resolve().parents[1]/"alembic/versions/030_rank_season_guard.py"
+            spec=importlib.util.spec_from_file_location("rank_season_migration",path)
+            migration=importlib.util.module_from_spec(spec);spec.loader.exec_module(migration)
+            def upgrade(conn):
+                with Operations.context(MigrationContext.configure(conn)):
+                    migration.upgrade()
+            connection=await db.connection()
+            await connection.run_sync(upgrade)
+            self.assertEqual(await ranks(db),expected)
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM collector_match_archive")),5)
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM tier_dirty")),2)
+            self.assertEqual(await db.scalar(text("SELECT count(*) FROM tier_snapshot WHERE rank_filter<>'ALL'")),0)
+            await refresh_platform(db,"ru")
+            self.assertEqual((await read_tiers(db,"ru","16.24","DIAMOND","ALL"))["observations"],1)
+            self.assertEqual((await read_tiers(db,"ru","17.1","MASTER","ALL"))["observations"],0)
+            self.assertEqual((await read_tiers(db,"ru","17.1","ALL","ALL"))["observations"],2)
+
     async def test_hidden_rank_correlation_is_never_projected(self):
         if not self.admin:self.skipTest("PostgreSQL hidden rank isolation")
         import json

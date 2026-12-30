@@ -42,6 +42,7 @@ export function BuildsPage({assets}:{assets?:BuildAssets}) {
         <div className={s.panel}><h2>{v.champion}{v.opponent?` против ${v.opponent}`:""}</h2>
         {v.source==='demo'&&<span className={s.status} data-status="confirmed">ДЕМОДАННЫЕ</span>}
         <dl className={s.meta}><div><dt>Патч выборки</dt><dd>{labelPatch(v.patch)}</dd></div><div><dt>Уникальные матчи с предметами</dt><dd>{v.matches_analyzed}</dd></div><div><dt>Наблюдения комплектов</dt><dd>{v.observations}</dd></div></dl>
+          {/^(17|27)[.]/.test(v.patch)&&<p className={s.note}>Ranked Rush: фильтр учитывает видимый ранг Riot, не MMR. Ранги прошлого сезона напрямую несопоставимы.</p>}
           {v.observations<100&&<p className={s.note}>Небольшая выборка: показатели описательные, а не рекомендации. Нельзя считать набор оптимальным.</p>}
           {v.opponent&&<p className={s.note}>Матчап: {v.matchup_observations} наблюдений, побед {v.matchup_win_rate===null?"—":`${v.matchup_win_rate}%`}. Соперник определяется по единственной совпадающей официальной позиции в другой команде. Покупки учитываются только при наличии соответствующего матча и таймлайна.</p>}<p className={s.note}>До 600 сохранённых матчей выбранного патча; патчи не смешиваются. Предметы в конце игры без тринкета, не порядок покупок. {!patchAssets&&v.patch!=='DEMO'?'Изображения соответствующего патча недоступны; показаны идентификаторы.':''}</p></div>
         {v.source!=='demo'&&<LanePanel data={v}/>}
