@@ -60,6 +60,13 @@ function TierList({assets}) {
  const needle=search.trim().toLocaleLowerCase();const rows=(visible?active.tiers||[]:[]).filter(e=>[e.champion,assets.championNames?.[e.champion_id],e.champion==='Zilean'?'Зилеан Зелиан':e.champion==='Jinx'?'Джинкс':e.champion==='Vi'?'Вай':''].some(x=>String(x||'').toLocaleLowerCase().includes(needle)));
  if(ranked&&tierSort==='lane')rows.sort((a,b)=>(b.lane_win_rate??-1)-(a.lane_win_rate??-1)||(b.lane_games??0)-(a.lane_games??0));
  const selectedPatch=active?.patch==='DEMO'?'Учебный':active?.patch==='unknown'?'—':active?.patch;
+ // The API orders actual stored patches newest first. Never substitute an
+ // older patch automatically, even when the new ranked slice has no tiers.
+ const previousPatch=ranked&&patch==='auto'&&!loading&&!error&&active?.source==='stored_matches'
+   &&/^[0-9]+[.][0-9]+$/.test(active.patch)&&active.available_patches?.[0]===active.patch
+   &&!active.tiers?.some(entry=>entry.tier)
+   ?active.available_patches.slice(1).find(value=>/^[0-9]+[.][0-9]+$/.test(value)):null;
+
  return <>
  <Hero crumb="League of Legends / Аналитика" title="Тир-лист чемпионов" description={ranked?'Чемпионы по выбранной роли, рангу и патчу.':'Общая статистика чемпионов только в выбранном режиме.'} action={ranked?<a className={platformStyles.secondary} href='#builds'>Сборки чемпионов</a>:null}/>
  <div className="tier-mode-tabs" role="group" aria-label="Режим статистики">{tierModes.map(([v,label])=><button type="button" className={platformStyles.secondary} aria-pressed={mode===v} onClick={()=>changeMode(v)} key={v}>{label}</button>)}</div>
@@ -67,6 +74,7 @@ function TierList({assets}) {
  <Message error={error}/>
  {demo&&<div className="tier-demo-warning" role="status"><strong>Нет реальных данных Riot</strong><p>Учебная имитация демонстрирует интерфейс. Она не показывает актуальную силу чемпионов.</p><button className={platformStyles.secondary} type="button" onClick={()=>setShowDemo(v=>!v)}>{showDemo?'Скрыть учебный пример':'Показать учебный пример'}</button></div>}
  <div className="tier-toolbar"><Field label="Поиск чемпиона"><input aria-label="Поиск чемпиона" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Например, Zilean"/></Field>{visible&&<div className="tier-scope"><span>Патч <b>{selectedPatch}</b></span><span>{Number(role==='ALL'?active.matches_analyzed||0:active.observations||0).toLocaleString('ru-RU')} {demo?'условных ':''}{role==='ALL'?'матчей':'игр'}</span>{active.updated_at&&<span>Обновлено {new Date(active.updated_at).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}</span>}</div>}</div>
+ {previousPatch&&<div className="tier-patch-notice"><div role="status"><strong>В патче {selectedPatch} пока нет тиров для выбранных фильтров</strong><p>Данные текущего патча не заменяются старыми. Можно отдельно посмотреть предыдущий сохранённый патч, не меняя сервер, ранг и роль.</p></div><button type="button" className={platformStyles.secondary} onClick={()=>setPatch(previousPatch)}>Открыть патч {previousPatch}</button></div>}
  {ranked&&!demo&&<div className="lane-explainer"><div><strong>Эффективность на линии</strong><p>Доля игр, где чемпион впереди соперника своей роли по золоту на 15-й минуте. Опыт и фарм показываются отдельно; победа на линии не равна победе в матче. От 30 измеренных игр.</p></div><div className="lane-sort"><label htmlFor="tier-sort">Сортировка</label><select id="tier-sort" value={tierSort} onChange={e=>setTierSort(e.target.value)}><option value="tier">По тиру</option><option value="lane">Победы на линии</option></select></div></div>}
  <div className="tier-legend"><span>Тир</span>{['S','A','B','C','D'].map(t=><span className={'tier-pill tier-'+t} key={t}>{t}</span>)}<span className={platformStyles.note}>— недостаточно данных</span></div>
  {ranked&&!demo&&/^(17|27)[.]/.test(active?.patch||"")&&<p className={platformStyles.note}>Ranked Rush: фильтры показывают видимый ранг Riot, а не MMR. После сброса ранг не сопоставим напрямую с рангом прошлого сезона.</p>}

@@ -1097,6 +1097,15 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await read_tiers(db,"ru","16.24","DIAMOND","ALL"))["observations"],1)
             self.assertEqual((await read_tiers(db,"ru","17.1","MASTER","ALL"))["observations"],0)
             self.assertEqual((await read_tiers(db,"ru","17.1","ALL","ALL"))["observations"],2)
+            newest=await read_tiers(db,"ru","auto","DIAMOND","UTILITY")
+            self.assertEqual(newest["patch"],"17.1")
+            self.assertEqual(newest["available_patches"],["17.1","16.24"])
+            self.assertEqual(newest["tiers"],[])
+            older=await read_tiers(db,"ru","16.24","DIAMOND","UTILITY")
+            self.assertEqual(older["patch"],"16.24")
+            self.assertEqual(older["tiers"][0]["champion"],"Zilean")
+            self.assertEqual(older["observations"],1)
+
 
     async def test_hidden_rank_correlation_is_never_projected(self):
         if not self.admin:self.skipTest("PostgreSQL hidden rank isolation")
